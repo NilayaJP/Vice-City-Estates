@@ -6,8 +6,8 @@
 //! * **NumPad 6** brings the player back to that spot: it keeps the world around the target loaded,
 //!   waits until the ground there is known, then moves the player. Press it again while it waits to
 //!   cancel. Drive or walk far away (a kilometre or more, outdoors) before pressing it.
-//! * **NumPad 7** turns the player by 0, 90, 180, 270 degrees in turn and logs the rotation the
-//!   game reports afterwards (the unit of the heading command is not known yet).
+//! * **NumPad 7** sets ten heading values in turn (0.5, 1.0, 90, 180 ...) and logs the rotation the
+//!   game reports after each (the unit of the heading command is not known yet).
 //! * **NumPad 8** shows a five-second notice through the game's own message queue, **NumPad 9**
 //!   clears hint messages.
 //! * **NumPad 0** reads the player's current vehicle: handle, distance, model and type.
@@ -89,7 +89,10 @@ const TIMEOUT_MS: u64 = 10_000;
 /// After the move the world stays requested for this long.
 const SETTLE_CHECK_MS: u64 = 300;
 const SETTLE_END_MS: u64 = 2_000;
-const HEADINGS: [f32; 4] = [0.0, 90.0, 180.0, 270.0];
+/// Values the heading test sets in turn (small ones and degree-like ones tell the unit apart).
+const HEADINGS: [f32; 10] = [0.0, 0.5, 1.0, 1.5708, 3.1416, 45.0, 90.0, 180.0, 270.0, 0.0];
+/// Time the player gets to turn before the rotation is read.
+const HEADING_WAIT_MS: u64 = 700;
 const NOTICE_MS: f32 = 5_000.0;
 const NOTICE_TEXT: &str = "Vice City Estates: notice test";
 /// Hint messages, as the trainer calls the kind.
@@ -99,6 +102,15 @@ const HINT_KIND: u32 = 4;
 struct Mark {
     pos: [f32; 3],
     rot: Option<[f32; 3]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HeadingRun {
+    handle: Handle,
+    /// The value set last (None before the first), and when to read the rotation back.
+    last: Option<f32>,
+    next: usize,
+    due: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -122,8 +134,7 @@ const BIAS_MAX: f32 = 3.0;
 pub struct Plan {
     mark: Option<Mark>,
     tele: Option<Tele>,
-    heading: usize,
-    heading_check: Option<(u64, f32)>,
+    heading: Option<HeadingRun>,
     /// Added to the target height when moving (learned from the first teleport).
     z_bias: f32,
 }
@@ -158,16 +169,7 @@ impl Plan {
             None => {}
         }
         self.drive_teleport(game, now, out);
-        if let Some((due, value)) = self.heading_check {
-            if now >= due {
-                self.heading_check = None;
-                let rot = mover(game).and_then(|(h, _)| rotation(game, h));
-                out.push(format!(
-                    "HEADING set {value:.0}, the game now reports rotation {}",
-                    fmt3(rot)
-                ));
-            }
-        }
+        self.drive_heading(game, now, out);
     }
 
     fn do_mark(&mut self, game: &mut dyn Game, out: &mut Vec<String>) {
@@ -337,21 +339,61 @@ impl Plan {
     }
 
     fn do_heading(&mut self, game: &mut dyn Game, now: u64, out: &mut Vec<String>) {
-        let Some((h, _)) = mover(game) else {
+        if self.heading.is_some() {
+            out.push("HEADING ignored: the test is still running".into());
+            return;
+        }
+        let Some((handle, _)) = mover(game) else {
             out.push("HEADING not possible: the player is not available".into());
             return;
         };
-        let value = HEADINGS[self.heading % HEADINGS.len()];
-        self.heading += 1;
-        let mut args = Args::new();
-        args.handle(h).f32(value);
-        if game.call(SET_HEADING, &args, 0).is_none() {
+        if !game.available(SET_HEADING) {
             out.push(format!(
                 "HEADING not possible: {SET_HEADING} is not available"
             ));
             return;
         }
-        self.heading_check = Some((now + SETTLE_CHECK_MS, value));
+        out.push(format!(
+            "HEADING test started: {} values, {HEADING_WAIT_MS} ms each; do not move",
+            HEADINGS.len()
+        ));
+        self.heading = Some(HeadingRun {
+            handle,
+            last: None,
+            next: 0,
+            due: now,
+        });
+    }
+
+    /// One frame of the heading test: reads back what the last value did, then sets the next.
+    fn drive_heading(&mut self, game: &mut dyn Game, now: u64, out: &mut Vec<String>) {
+        let Some(mut run) = self.heading else { return };
+        if now < run.due {
+            return;
+        }
+        if let Some(value) = run.last {
+            let z = rotation(game, run.handle).map(|r| r[2]);
+            out.push(format!(
+                "HEADING set {value}: rotation z {} (about {} degrees if radians)",
+                z.map_or("unavailable".into(), |z| format!("{z:.3}")),
+                z.map_or("?".into(), |z| format!("{:.0}", z.to_degrees()))
+            ));
+        }
+        match HEADINGS.get(run.next) {
+            Some(&value) => {
+                let mut args = Args::new();
+                args.handle(run.handle).f32(value);
+                game.call(SET_HEADING, &args, 0);
+                run.last = Some(value);
+                run.next += 1;
+                run.due = now + HEADING_WAIT_MS;
+                self.heading = Some(run);
+            }
+            None => {
+                out.push("HEADING test done".into());
+                self.heading = None;
+            }
+        }
     }
 }
 
@@ -868,28 +910,47 @@ mod tests {
     }
 
     #[test]
-    fn heading_cycles_and_reads_the_rotation_back() {
+    fn the_heading_test_sets_each_value_and_reads_the_rotation_back() {
         let (mut plan, mut game) = (Plan::new(), Fake::new());
-        assert!(run(&mut plan, &mut game, Some(Action::Heading), 0).is_empty());
+        let out = run(&mut plan, &mut game, Some(Action::Heading), 0);
         assert!(
-            run(&mut plan, &mut game, None, 100).is_empty(),
-            "not due yet"
+            out[0].starts_with("HEADING test started: 10 values"),
+            "{out:?}"
         );
-        let out = run(&mut plan, &mut game, None, 300);
-        assert_eq!(
-            out,
-            vec!["HEADING set 0, the game now reports rotation (0.0, 0.0, 0.0)"]
-        );
-        run(&mut plan, &mut game, Some(Action::Heading), 1000);
-        let out = run(&mut plan, &mut game, None, 1300);
-        assert!(out[0].starts_with("HEADING set 90,"), "{out:?}");
-        for _ in 0..3 {
-            run(&mut plan, &mut game, Some(Action::Heading), 5000);
+        // a second press while it runs is ignored
+        assert!(run(&mut plan, &mut game, Some(Action::Heading), 100)[0].contains("still running"));
+        let mut lines = out;
+        let mut now = 0;
+        while plan.heading.is_some() {
+            now += 100;
+            lines.extend(run(&mut plan, &mut game, None, now));
+            assert!(now < 20_000);
         }
-        run(&mut plan, &mut game, Some(Action::Heading), 6000);
         assert!(
-            run(&mut plan, &mut game, None, 6300)[0].starts_with("HEADING set 90,"),
-            "wraps around"
+            lines.contains(
+                &"HEADING set 0: rotation z 0.000 (about 0 degrees if radians)".to_string()
+            ),
+            "{lines:?}"
+        );
+        // the fake treats the value as degrees: 90 -> 1.571 rad
+        assert!(
+            lines.contains(
+                &"HEADING set 90: rotation z 1.571 (about 90 degrees if radians)".to_string()
+            ),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.starts_with("HEADING set"))
+                .count(),
+            10
+        );
+        assert_eq!(lines.last().unwrap(), "HEADING test done");
+        // it can run again
+        assert!(
+            run(&mut plan, &mut game, Some(Action::Heading), now + 5000)[0]
+                .starts_with("HEADING test started")
         );
     }
 
