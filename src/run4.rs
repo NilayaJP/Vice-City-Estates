@@ -112,12 +112,20 @@ struct Tele {
     checked: bool,
 }
 
+/// The game puts an entity a little higher than asked (about 0.9 m for the player in run 4): the
+/// first teleport measures it, corrects once, and later ones allow for it. Offsets beyond this
+/// are not a height offset but a failure.
+const BIAS_MIN: f32 = 0.2;
+const BIAS_MAX: f32 = 3.0;
+
 #[derive(Default)]
 pub struct Plan {
     mark: Option<Mark>,
     tele: Option<Tele>,
     heading: usize,
     heading_check: Option<(u64, f32)>,
+    /// Added to the target height when moving (learned from the first teleport).
+    z_bias: f32,
 }
 
 impl Plan {
@@ -245,8 +253,10 @@ impl Plan {
                             t.target.pos[2]
                         ));
                         let mut args = Args::new();
+                        let mut at = t.target.pos;
+                        at[2] += self.z_bias;
                         args.handle(t.mover)
-                            .vec3(t.target.pos)
+                            .vec3(at)
                             .bool(false)
                             .bool(false)
                             .bool(false)
@@ -276,6 +286,29 @@ impl Plan {
                         fmt3(after),
                         off.map_or("unknown".into(), |d| format!("{d:.1} m"))
                     ));
+                    if let Some(a) = after {
+                        let dz = a[2] - t.target.pos[2];
+                        let flat =
+                            distance([a[0], a[1], 0.0], [t.target.pos[0], t.target.pos[1], 0.0]);
+                        if flat < 1.0 && (BIAS_MIN..BIAS_MAX).contains(&dz.abs()) {
+                            self.z_bias -= dz;
+                            let mut at = t.target.pos;
+                            at[2] += self.z_bias;
+                            let mut args = Args::new();
+                            args.handle(t.mover)
+                                .vec3(at)
+                                .bool(false)
+                                .bool(false)
+                                .bool(false)
+                                .bool(false)
+                                .f32(-1.0);
+                            game.call(SET_COORDS, &args, 0);
+                            out.push(format!(
+                                "TELEPORT height was off by {dz:.1} m: set again with a bias of {:.1} m, later teleports allow for it",
+                                self.z_bias
+                            ));
+                        }
+                    }
                     if let Some(rot) = t.target.rot {
                         let mut args = Args::new();
                         args.handle(t.mover).vec3(rot).u32(2).bool(true);
@@ -284,6 +317,15 @@ impl Plan {
                     }
                 }
                 if since >= SETTLE_END_MS {
+                    let end = coords(game, t.mover);
+                    out.push(format!(
+                        "TELEPORT final position {} ({} from the target)",
+                        fmt3(end),
+                        end.map_or("unknown".into(), |e| format!(
+                            "{:.1} m",
+                            distance(e, t.target.pos)
+                        ))
+                    ));
                     call_clear_focus(game);
                     out.push("TELEPORT done: focus released".into());
                     self.tele = None;
@@ -498,6 +540,9 @@ mod tests {
         no_car: bool,
         set_to: Option<[f32; 3]>,
         coords_args: Vec<u64>,
+        /// The game places things this much higher than asked.
+        z_offset: f32,
+        sets: u32,
     }
 
     impl Fake {
@@ -553,7 +598,9 @@ mod tests {
                     self.coords_args = c.to_vec();
                     let to = vec3_of(&c[2..4]);
                     self.set_to = Some(to);
-                    self.positions.insert(c[0], to);
+                    self.sets += 1;
+                    self.positions
+                        .insert(c[0], [to[0], to[1], to[2] + self.z_offset]);
                 }
                 SET_ROTATION => self.rotation = vec3_of(&c[2..4]),
                 SET_HEADING => self.rotation[2] = f32::from_bits(c[2] as u32).to_radians(),
@@ -702,6 +749,62 @@ mod tests {
         assert_eq!(game.rotation, [0.0, 0.0, 1.5]);
         assert_eq!(game.calls.last().unwrap(), FOCUS_CLEAR);
         assert!(lines.last().unwrap().contains("focus released"));
+    }
+
+    #[test]
+    fn a_height_offset_of_the_game_is_corrected_once_and_remembered() {
+        let (mut plan, mut game) = (
+            Plan::new(),
+            Fake {
+                z_offset: 0.9,
+                ..Fake::new()
+            },
+        );
+        let mut lines = Vec::new();
+        for round in 0..2 {
+            run(&mut plan, &mut game, Some(Action::Mark), 0);
+            game.positions.insert(22, [5000.0, 5000.0, 40.0]);
+            game.positions.insert(11, [5000.0, 5000.0, 40.0]);
+            game.sets = 0;
+            let mut now = 10_000 * (round + 1);
+            lines.extend(run(&mut plan, &mut game, Some(Action::Back), now));
+            let end = now + 6_000;
+            while plan.is_busy() {
+                now += 100;
+                lines.extend(run(&mut plan, &mut game, None, now));
+                assert!(now < end);
+            }
+            if round == 0 {
+                assert_eq!(game.sets, 2, "moved, then corrected");
+            } else {
+                assert_eq!(game.sets, 1, "the bias is applied at once");
+            }
+            let at = game.positions[&22];
+            assert!(
+                (at[2] - 30.9).abs() < 0.01 || (at[2] - 30.0).abs() < 0.01,
+                "{at:?}"
+            );
+            // the player sits in the car: the next round marks where both now are
+            game.positions.insert(11, at);
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("height was off by 0.9 m: set again with a bias of -0.9 m")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains("height was off"))
+                .count(),
+            1,
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("TELEPORT final position")),
+            "{lines:?}"
+        );
     }
 
     #[test]

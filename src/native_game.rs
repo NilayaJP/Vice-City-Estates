@@ -146,9 +146,13 @@ struct Active {
     run4: Option<(run4::Plan, Run4)>,
     purse: Option<Box<dyn Purse + Send>>,
     money: MoneyPlan,
-    held: [bool; KEYS.len()],
+    /// When each key was last seen down (a key counts as pressed again only after it was up for
+    /// `DEBOUNCE_MS`: some input paths flicker the key state while a key is held).
+    last_down: [Option<u64>; KEYS.len()],
     start: Instant,
 }
+
+const DEBOUNCE_MS: u64 = 300;
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -169,7 +173,7 @@ pub fn start(
             run4: run4.map(|r| (run4::Plan::new(), r)),
             purse,
             money: MoneyPlan::new(),
-            held: [false; KEYS.len()],
+            last_down: [None; KEYS.len()],
             start: Instant::now(),
         });
     }
@@ -195,11 +199,13 @@ pub fn on_frame() {
     let now = active.start.elapsed().as_millis() as u64;
     let mut press = None;
     for (i, (vk, what)) in KEYS.iter().enumerate() {
-        let down = crate::win::key_down(*vk);
-        if down && !active.held[i] && press.is_none() {
-            press = Some(*what);
+        if crate::win::key_down(*vk) {
+            let fresh = active.last_down[i].map_or(true, |t| now.saturating_sub(t) > DEBOUNCE_MS);
+            if fresh && press.is_none() {
+                press = Some(*what);
+            }
+            active.last_down[i] = Some(now);
         }
-        active.held[i] = down;
     }
     let (action, money, action4) = match press {
         Some(Press::Run2(a)) if active.run2 => (Some(a), None, None),
