@@ -114,6 +114,8 @@ pub struct Image {
     pub timestamp: u32,
     /// (address, length) of each committed executable region.
     pub code: Vec<(usize, usize)>,
+    /// (rva, size) of the exception directory (one entry per function).
+    exception_table: (usize, usize),
 }
 
 /// Looks for a PE image mapped at `base` (None until the game has been mapped there).
@@ -135,6 +137,11 @@ pub fn image_at(base: usize) -> Option<Image> {
     }
     let timestamp = read_u32(nt + 8);
     let size = read_u32(nt + 24 + 56) as usize;
+    // Data directory 3 is the exception table (optional header 112 bytes in, 8 per entry).
+    let exception_table = (
+        read_u32(nt + 24 + 112 + 3 * 8) as usize,
+        read_u32(nt + 24 + 112 + 3 * 8 + 4) as usize,
+    );
     let mut code = Vec::new();
     let mut at = base;
     while at < base + size {
@@ -153,10 +160,58 @@ pub fn image_at(base: usize) -> Option<Image> {
         size,
         timestamp,
         code,
+        exception_table,
     })
 }
 
+/// Whether `addr..addr+len` is committed, readable memory.
+fn readable(addr: usize, len: usize) -> bool {
+    let mut at = addr;
+    while at < addr + len {
+        match query(at) {
+            Some(r)
+                if r.state == COMMITTED
+                    && r.protect & READABLE != 0
+                    && r.protect & 0x101 == 0
+                    && r.region_size > 0 =>
+            {
+                at = r.base + r.region_size;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 impl Image {
+    /// The start address of every function the exception table lists.
+    pub fn function_starts(&self) -> Vec<usize> {
+        let (rva, bytes) = self.exception_table;
+        if rva == 0 || rva + bytes > self.size || !readable(self.base + rva, bytes) {
+            return Vec::new();
+        }
+        // SAFETY: the range was just checked to be committed and readable.
+        let table = unsafe { std::slice::from_raw_parts((self.base + rva) as *const u8, bytes) };
+        table
+            .chunks_exact(12)
+            .map(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]) as usize)
+            .filter(|begin| *begin != 0 && *begin < self.size)
+            .map(|begin| self.base + begin)
+            .collect()
+    }
+
+    /// Up to `len` bytes of code at `addr` (fewer at the end of a code region); `None` if `addr`
+    /// is not in committed code.
+    pub fn code_at(&self, addr: usize, len: usize) -> Option<&'static [u8]> {
+        let (start, size) = *self
+            .code
+            .iter()
+            .find(|(start, size)| (*start..*start + *size).contains(&addr))?;
+        let n = len.min(start + size - addr);
+        // SAFETY: inside a committed executable region of the mapped image.
+        Some(unsafe { std::slice::from_raw_parts(addr as *const u8, n) })
+    }
+
     /// The bytes of executable region `i`.
     pub fn code_bytes(&self, i: usize) -> &'static [u8] {
         let (addr, len) = self.code[i];

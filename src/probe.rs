@@ -98,6 +98,8 @@ pub fn on_tick(now: i64, thread: u32) {
 /// Only called by the game, through the patched stub, after `init` stored the original.
 pub unsafe extern "system" fn frame_hook(a: usize, b: usize, c: usize, d: usize) -> u8 {
     on_tick(crate::win::qpc(), crate::win::thread_id());
+    // A panic must not unwind into the game.
+    let _ = std::panic::catch_unwind(crate::native_game::on_frame);
     let original = ORIGINAL.load(Relaxed);
     if original != 0 {
         let f: unsafe extern "system" fn(usize, usize, usize, usize) =

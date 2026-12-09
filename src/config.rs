@@ -14,6 +14,12 @@
 //! target = 48 83 EC 28 ...       # the function's own first bytes (?? is a wildcard)
 //! window = 64                    # how far before the anchor the lea of the function may be
 //! patch  = on                    # off: find and log only, change nothing
+//!
+//! [natives]                      # script command ids (found in the game's code at run time)
+//! PLAYER_PED_ID = 0123456789ABCDEF
+//!
+//! [run2]
+//! enabled = on                   # F6 read, F7 skip an hour, F8 autosave (see run2.rs)
 //! ```
 
 use crate::scan::Pattern;
@@ -37,6 +43,10 @@ pub struct GameConfig {
 pub struct Config {
     pub game: Option<GameConfig>,
     pub frame: Option<FrameConfig>,
+    /// Script command name -> id, from `[natives]`.
+    pub natives: Vec<(String, u64)>,
+    /// `[run2] enabled`: the key-driven experiments.
+    pub run2: bool,
     /// Lines that were not understood, for the log.
     pub notes: Vec<String>,
 }
@@ -73,6 +83,24 @@ pub fn parse(text: &str) -> Config {
                 ("timestamp", Some(v)) => game.timestamp = u32::try_from(v).ok(),
                 ("size", Some(v)) => game.size = u32::try_from(v).ok(),
                 _ => cfg.notes.push(format!("line {}: bad [game] line", n + 1)),
+            }
+            continue;
+        }
+        if section == "natives" {
+            match u64::from_str_radix(value.trim_start_matches("0x"), 16) {
+                Ok(id) => cfg.natives.push((key.to_ascii_uppercase(), id)),
+                Err(_) => cfg
+                    .notes
+                    .push(format!("line {}: {key} is not a hex id", n + 1)),
+            }
+            continue;
+        }
+        if section == "run2" {
+            match key.as_str() {
+                "enabled" => {
+                    cfg.run2 = matches!(value.to_ascii_lowercase().as_str(), "on" | "true" | "1")
+                }
+                _ => cfg.notes.push(format!("line {}: unknown key {key}", n + 1)),
             }
             continue;
         }
@@ -141,6 +169,15 @@ mod tests {
             (0x1_4000_0000, Some(0x6AF7_83D4), Some(0x0B06_D000))
         );
         assert!(c.notes.is_empty(), "{:?}", c.notes);
+    }
+
+    #[test]
+    fn reads_natives_and_run2() {
+        let c = parse("[natives]\nplayer_ped_id = 1122334455667788\nBAD = zz\n[run2]\nenabled = on\n");
+        assert_eq!(c.natives, vec![("PLAYER_PED_ID".to_string(), 0x1122_3344_5566_7788)]);
+        assert!(c.run2);
+        assert_eq!(c.notes.len(), 1, "{:?}", c.notes);
+        assert!(!parse("[run2]\nenabled = off\n").run2);
     }
 
     #[test]

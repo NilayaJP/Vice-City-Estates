@@ -1,6 +1,6 @@
 [package]
 name = "vice-city-estates"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 description = "Real-estate mod for the larp mod loader (self-contained DLL, no dependencies)"
 publish = false

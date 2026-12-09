@@ -18,6 +18,11 @@ const SIZE: usize = 0x10000;
 const STUB: usize = 0x2000;
 const HANDLER: usize = 0x3000;
 const COUNTER: usize = 0x4000;
+/// A fake script command handler, and the id it stores for a negative argument count.
+const COMMAND: usize = 0x5000;
+const COMMAND_ID: u64 = 0x1122_3344_5566_7788;
+/// The fake exception table: one entry per function.
+const TABLE: usize = 0x6000;
 
 fn dll_path() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
@@ -61,11 +66,29 @@ fn fake_image(timestamp: u32) -> *mut u8 {
             &((COUNTER as i32) - (HANDLER as i32 + 14)).to_le_bytes(),
         );
         put(HANDLER + 14, &[0xC3]);
+        // a script command handler: cmp dword [rcx+0x10],0; js id; result[0] = 11; ret;
+        // id: movabs rax,ID; mov rdx,[rcx]; mov [rdx],rax; ret
+        let mut command = vec![0x83, 0x79, 0x10, 0x00, 0x78, 0x0B];
+        command.extend([0x48, 0x8B, 0x41, 0x08, 0xC7, 0x00, 11, 0, 0, 0, 0xC3]);
+        command.extend([0x48, 0xB8]);
+        command.extend(COMMAND_ID.to_le_bytes());
+        command.extend([0x48, 0x8B, 0x11, 0x48, 0x89, 0x02, 0xC3]);
+        put(COMMAND, &command);
+        // exception table (data directory 3): the command, and the update stub as noise
+        for (i, begin) in [COMMAND, STUB, HANDLER].iter().enumerate() {
+            put(TABLE + i * 12, &(*begin as u32).to_le_bytes());
+        }
+        put(0x80 + 24 + 112 + 3 * 8, &(TABLE as u32).to_le_bytes());
+        put(0x80 + 24 + 112 + 3 * 8 + 4, &36u32.to_le_bytes());
         base
     }
 }
 
 fn setup(name: &str, base: *mut u8, config_timestamp: u32, patch: &str) -> PathBuf {
+    setup_with(name, base, config_timestamp, patch, "")
+}
+
+fn setup_with(name: &str, base: *mut u8, config_timestamp: u32, patch: &str, extra: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("estates-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -75,7 +98,7 @@ fn setup(name: &str, base: *mut u8, config_timestamp: u32, patch: &str) -> PathB
          target = 48 83 EC 28 E8 ?? ?? ?? ?? B0 01 48 83 C4 28 C3\nwindow = 64\npatch = {patch}\n",
         base as usize, config_timestamp, SIZE
     );
-    std::fs::write(dir.join("estates.private.ini"), ini).unwrap();
+    std::fs::write(dir.join("estates.private.ini"), ini + extra).unwrap();
     dir
 }
 
@@ -171,5 +194,26 @@ fn without_a_config_it_is_idle() {
     load(&dir);
     let log = wait_for(&dir, "idle");
     assert!(log.contains("idle"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn finds_script_commands_by_their_id_and_keeps_the_frame_running() {
+    let base = fake_image(0xABCD_0004);
+    let ini = format!(
+        "[natives]\nPLAYER_PED_ID = {COMMAND_ID:X}\nGET_CLOCK_HOURS = 00000000DEADBEEF\n[run2]\nenabled = on\n"
+    );
+    let dir = setup_with("natives", base, 0xABCD_0004, "on", &ini);
+    load(&dir);
+    let log = wait_for(&dir, "run2:");
+    assert!(log.contains("3 functions in the exception table, 1 script command ids"), "{log}");
+    assert!(log.contains("PLAYER_PED_ID at rva 0x5000"), "{log}");
+    assert!(log.contains("GET_CLOCK_HOURS not found"), "{log}");
+    assert!(log.contains("run2: F6") && log.contains("(1 of 7 commands found)"), "{log}");
+    // the frame hook runs the experiments' per-frame step (no key is down) and the original
+    for _ in 0..3 {
+        assert_eq!(call_stub(base), 1);
+    }
+    assert_eq!(counter(base), 3);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -5,10 +5,15 @@
 //! the DLL; nothing about the game is stored in this repository).
 //!
 //! This version is the measurement probe (see `probe.rs`): it reads and logs, and changes one
-//! 14-byte stub only when the private file says `patch = on`.
+//! 14-byte stub only when the private file says `patch = on`. With `[run2] enabled = on` it also
+//! finds the game's script commands by id (`natives.rs`) and offers three supervised
+//! experiments on F6, F7 and F8 (`run2.rs`).
 
 mod config;
+mod native_game;
+mod natives;
 mod probe;
+mod run2;
 mod scan;
 mod win;
 
@@ -145,12 +150,21 @@ fn run() {
         handler - image.base
     ));
 
+    let handlers = find_commands(&mut log, &image, &cfg.natives);
     let frequency = win::qpc_frequency();
     if !frame.patch {
         log.line("patch = off: nothing changed, probe ends");
         return;
     }
     probe::init(frequency, handler);
+    if cfg.run2 {
+        log.line(&format!(
+            "run2: F6 reads player and clock, F7 skips one hour, F8 requests an autosave ({} of {} commands found)",
+            handlers.len(),
+            run2::ALL_COMMANDS.len()
+        ));
+        native_game::start(native_game::NativeGame::new(handlers));
+    }
     let jump = scan::jump_absolute(probe::frame_hook as *const () as usize as u64);
     // SAFETY: the 16-byte function was matched byte for byte; the jump is 14 bytes inside it.
     if !unsafe { win::write_code(addr, &jump) } {
@@ -161,11 +175,52 @@ fn run() {
     report(&mut log, frequency);
 }
 
+/// Builds the id table from the game's exception table and looks up the configured commands.
+fn find_commands(
+    log: &mut Log,
+    image: &win::Image,
+    wanted: &[(String, u64)],
+) -> std::collections::HashMap<String, usize> {
+    let mut found = std::collections::HashMap::new();
+    if wanted.is_empty() {
+        return found;
+    }
+    let started = Instant::now();
+    let starts = image.function_starts();
+    let index = natives::Index::build(
+        starts
+            .iter()
+            .filter_map(|&at| image.code_at(at, natives::DECODE_WINDOW).map(|code| (at, code))),
+    );
+    log.line(&format!(
+        "natives: {} functions in the exception table, {} script command ids read in {} ms",
+        index.functions,
+        index.handlers(),
+        started.elapsed().as_millis()
+    ));
+    for (name, id) in wanted {
+        match index.lookup(*id) {
+            natives::Lookup::Found(at) => {
+                log.line(&format!("natives: {name} at rva {:#x}", at - image.base));
+                found.insert(name.clone(), at);
+            }
+            natives::Lookup::Missing => log.line(&format!("natives: {name} not found")),
+            natives::Lookup::Ambiguous => {
+                log.line(&format!("natives: {name} found twice: not used"))
+            }
+        }
+    }
+    found
+}
+
 fn report(log: &mut Log, frequency: i64) {
     let mut last_report = Instant::now();
     let mut held = [false; KEYS.len()];
     loop {
         std::thread::sleep(Duration::from_millis(50));
+        for line in native_game::take_log() {
+            log.line(&line);
+        }
         for (i, (vk, name)) in KEYS.iter().enumerate() {
             let down = win::key_down(*vk);
             if down && !held[i] {
