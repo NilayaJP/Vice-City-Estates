@@ -30,6 +30,11 @@ pub struct Snapshot {
 /// The player's cash as the plan sees it.
 pub trait Purse {
     fn read(&mut self) -> Result<Snapshot, String>;
+    /// Like [`Purse::read`] without the item headers and the game's total: cheaper, for the bank
+    /// checks. The total of such a snapshot is not set.
+    fn read_counts(&mut self) -> Result<Snapshot, String> {
+        self.read()
+    }
     /// Queues `n` dollars to be added; `Ok(false)` if the game refused.
     fn give(&mut self, n: u32) -> Result<bool, String>;
     /// Queues `n` dollars to be taken; `Ok(false)` if the game refused.
@@ -100,7 +105,7 @@ impl MoneyPlan {
         self.checks = later;
         for check in due {
             if let Some((index, want)) = check.stack {
-                match purse.read() {
+                match purse.read_counts() {
                     Ok(s) => out.push(match s.stacks.get(index) {
                         Some(k) => format!(
                             "BANK after {}: stack {index} holds {} (expected {want}, {})",
@@ -191,7 +196,7 @@ impl MoneyPlan {
             ));
             return;
         }
-        let snap = match purse.read() {
+        let snap = match purse.read_counts() {
             Ok(s) => s,
             Err(e) => {
                 out.push(format!(
@@ -251,7 +256,10 @@ impl MoneyPlan {
 }
 
 fn read(purse: &mut dyn Purse, out: &mut Vec<String>) {
-    match purse.read() {
+    let started = std::time::Instant::now();
+    let result = purse.read();
+    let took = started.elapsed().as_millis();
+    match result {
         Ok(s) => {
             let counts: Vec<i64> = s.stacks.iter().map(|k| k.count).collect();
             out.push(format!(
@@ -266,6 +274,7 @@ fn read(purse: &mut dyn Purse, out: &mut Vec<String>) {
         }
         Err(e) => out.push(format!("MONEY cannot read the purse: {e}")),
     }
+    out.push(format!("MONEY read took {took} ms"));
 }
 
 #[cfg(test)]

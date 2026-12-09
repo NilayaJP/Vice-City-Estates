@@ -173,6 +173,17 @@ pub fn read<T: Copy>(addr: usize) -> Option<T> {
     Some(unsafe { (addr as *const T).read_unaligned() })
 }
 
+/// Copies `len` bytes of game memory if (and only if) the whole range is committed and readable.
+pub fn read_bytes(addr: usize, len: usize) -> Option<Vec<u8>> {
+    if addr < 0x1_0000 || !readable(addr, len) {
+        return None;
+    }
+    let mut out = vec![0u8; len];
+    // SAFETY: the range was just checked to be committed and readable.
+    unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, out.as_mut_ptr(), len) };
+    Some(out)
+}
+
 /// Whether `addr..addr+len` is committed, readable memory.
 pub fn readable(addr: usize, len: usize) -> bool {
     let mut at = addr;

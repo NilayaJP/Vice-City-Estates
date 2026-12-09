@@ -116,12 +116,18 @@ impl GamePurse {
     }
 
     /// Every stack of the cash item, read with checked pointers.
-    fn stacks(&self, inv: usize) -> Result<Vec<Stack>, String> {
-        Ok(self.stack_items(inv)?.into_iter().map(|(_, s)| s).collect())
+    fn stacks(&self, inv: usize, heads: bool) -> Result<Vec<Stack>, String> {
+        Ok(self
+            .stack_items(inv, heads)?
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect())
     }
 
     /// Every stack of the cash item with the address of its item structure.
-    fn stack_items(&self, inv: usize) -> Result<Vec<(usize, Stack)>, String> {
+    /// Memory is read in blocks (a group, an item head) and each item definition is looked up
+    /// once: the map holds many thousand items and a read must not stall the frame.
+    fn stack_items(&self, inv: usize, heads: bool) -> Result<Vec<(usize, Stack)>, String> {
         let l = &self.layout;
         let container = read::<usize>(inv + l.container)
             .filter(|p| *p != 0)
@@ -131,32 +137,48 @@ impl GamePurse {
         if !(1..=MAX_GROUPS).contains(&count) || groups == 0 {
             return Err(format!("the item map looks wrong ({count} groups)"));
         }
+        let need = l.item_def.max(l.item_count) + 8;
+        if need > HEAD_BYTES {
+            return Err("the item offsets lie beyond the block that is read".into());
+        }
+        let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        let mut is_cash: HashMap<usize, bool> = HashMap::new();
         let mut out = Vec::new();
         for g in 0..count {
             let group = groups + g * l.group_size;
+            let Some(block) = crate::win::read_bytes(group, l.group_size) else {
+                continue;
+            };
             for slot in 0..l.slots {
-                if read::<u8>(group + slot).is_none_or(|c| c >= 0x80) {
+                if block[slot] >= 0x80 {
                     continue;
                 }
-                let at = group + l.slots + slot * l.slot_size + l.slot_item;
-                let Some(item) = read::<usize>(at).filter(|p| *p != 0) else {
-                    continue;
-                };
-                let Some(def) = read::<usize>(item + l.item_def).filter(|p| *p != 0) else {
-                    continue;
-                };
-                if read::<u32>(def + l.def_hash) != Some(self.item) {
+                let at = l.slots + slot * l.slot_size + l.slot_item;
+                if at + 8 > block.len() {
                     continue;
                 }
-                let head = (0..HEAD_BYTES / 8)
-                    .filter_map(|i| read::<u64>(item + i * 8))
-                    .flat_map(u64::to_le_bytes)
-                    .collect();
+                let item = u64_at(&block, at) as usize;
+                if item == 0 {
+                    continue;
+                }
+                let Some(head) = crate::win::read_bytes(item, HEAD_BYTES) else {
+                    continue;
+                };
+                let def = u64_at(&head, l.item_def) as usize;
+                if def == 0 {
+                    continue;
+                }
+                let cash = *is_cash
+                    .entry(def)
+                    .or_insert_with(|| read::<u32>(def + l.def_hash) == Some(self.item));
+                if !cash {
+                    continue;
+                }
                 out.push((
                     item,
                     Stack {
-                        count: read::<i64>(item + l.item_count).unwrap_or(-1),
-                        head,
+                        count: u64_at(&head, l.item_count) as i64,
+                        head: if heads { head } else { Vec::new() },
                     },
                 ));
             }
@@ -181,7 +203,15 @@ impl Purse for GamePurse {
         };
         Ok(Snapshot {
             total: i64::from(total),
-            stacks: self.stacks(inv)?,
+            stacks: self.stacks(inv, true)?,
+        })
+    }
+
+    fn read_counts(&mut self) -> Result<Snapshot, String> {
+        let inv = self.inventory()?;
+        Ok(Snapshot {
+            total: 0,
+            stacks: self.stacks(inv, false)?,
         })
     }
 
@@ -211,7 +241,7 @@ impl Purse for GamePurse {
 
     fn adjust_stack(&mut self, index: usize, expect: i64, delta: i64) -> Result<i64, String> {
         let inv = self.inventory()?;
-        let items = self.stack_items(inv)?;
+        let items = self.stack_items(inv, false)?;
         let (item, stack) = items
             .get(index)
             .ok_or_else(|| format!("stack {index} does not exist"))?;
