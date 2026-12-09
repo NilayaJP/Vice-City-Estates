@@ -59,7 +59,7 @@ const INTERIOR_INDICES: u32 = 16_384;
 /// Indices tried per frame, so the scan never costs a visible hitch.
 const INTERIOR_PER_FRAME: u32 = 64;
 /// The scan stops listing after this many interiors.
-const INTERIOR_MAX: u32 = 2_000;
+const INTERIOR_MAX: u32 = 20_000;
 
 fn interior_handle(index: u32) -> u32 {
     index << INTERIOR_SHIFT | 1
@@ -82,6 +82,8 @@ struct Scan {
     next: u32,
     found: u32,
     misses: u32,
+    /// Name hashes already listed (an interior shows up under several handles).
+    seen: std::collections::HashSet<u64>,
 }
 
 struct Save {
@@ -118,6 +120,7 @@ impl Plan {
                         next: 0,
                         found: 0,
                         misses: 0,
+                        seen: Default::default(),
                     });
                 }
             }
@@ -156,13 +159,15 @@ impl Plan {
                     scan.misses = 0;
                     scan.found += 1;
                     let f = |v: u64| f32::from_bits(v as u32);
-                    out.push(format!(
+                    if scan.seen.insert(buf[2]) {
+                        out.push(format!(
                         "INTERIOR handle {handle} (index {index}) at ({:.1}, {:.1}, {:.1}) name {:016X}",
                         f(buf[0]),
                         f(buf[0] >> 32),
                         f(buf[1]),
                         buf[2]
-                    ));
+                        ));
+                    }
                 }
             }
             if scan.next >= INTERIOR_INDICES
@@ -173,8 +178,10 @@ impl Plan {
             }
             if finished {
                 out.push(format!(
-                    "INTERIOR scan done: {} found among {} indices",
-                    scan.found, scan.next
+                    "INTERIOR scan done: {} handles ({} distinct) among {} indices",
+                    scan.found,
+                    scan.seen.len(),
+                    scan.next
                 ));
                 self.scan = None;
             }
@@ -496,7 +503,10 @@ mod tests {
         );
         assert!(lines.iter().any(|l| l.contains("(index 40)")), "{lines:?}");
         assert!(
-            lines.last().unwrap().contains("2 found among 297 indices"),
+            lines
+                .last()
+                .unwrap()
+                .contains("2 handles (2 distinct) among 297 indices"),
             "stops after a long gap past the last interior: {lines:?}"
         );
         assert!(game.interior_calls < 400, "{}", game.interior_calls);
