@@ -1,0 +1,17 @@
+[package]
+name = "vice-city-estates"
+version = "0.0.1"
+edition = "2021"
+description = "Real-estate mod for the larp mod loader (self-contained DLL, no dependencies)"
+publish = false
+
+[lib]
+name = "estates"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 2
+debug = 1
+panic = "abort"
