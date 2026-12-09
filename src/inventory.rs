@@ -90,6 +90,17 @@ pub struct GamePurse {
     pub item: u32,
     pub add_reason: u32,
     pub remove_reason: u32,
+    /// Where the game's one-shot "post the cash event again" flag lives (all from the private file).
+    pub refresh: Option<Refresh>,
+}
+
+/// The game's event bus: a global cell holding its pointer, the one-shot flag byte and the
+/// pending-events counter, both inside the bus.
+#[derive(Clone, Debug)]
+pub struct Refresh {
+    pub cell: usize,
+    pub flag: usize,
+    pub pending: usize,
 }
 
 /// How many bytes of each stack's item structure are logged.
@@ -257,6 +268,31 @@ impl Purse for GamePurse {
             return Err("the stack count is not writable memory".into());
         }
         read::<i64>(at).ok_or_else(|| "the stack count cannot be read back".to_string())
+    }
+
+    fn refresh_displays(&mut self) -> Result<String, String> {
+        let r = self.refresh.as_ref().ok_or("no event bus configured")?;
+        let bus = read::<usize>(r.cell)
+            .filter(|p| *p != 0)
+            .ok_or("the event bus does not exist yet")?;
+        let flag = read::<u8>(bus + r.flag).ok_or("the refresh flag is not readable")?;
+        let pending = read::<u32>(bus + r.pending).unwrap_or(u32::MAX);
+        if !crate::win::write::<u8>(bus + r.flag, 1) {
+            return Err("the refresh flag is not writable".into());
+        }
+        Ok(format!(
+            "refresh flag set (was {flag}, pending events {pending})"
+        ))
+    }
+
+    fn refresh_state(&mut self) -> Option<String> {
+        let r = self.refresh.as_ref()?;
+        let bus = read::<usize>(r.cell).filter(|p| *p != 0)?;
+        Some(format!(
+            "refresh flag {}, pending events {}",
+            read::<u8>(bus + r.flag)?,
+            read::<u32>(bus + r.pending)?
+        ))
     }
 
     fn take(&mut self, n: u32) -> Result<bool, String> {
@@ -429,6 +465,7 @@ mod tests {
             item: ITEM,
             add_reason: 0xAD,
             remove_reason: 0xDE,
+            refresh: None,
         };
         World { _keep: keep, purse }
     }

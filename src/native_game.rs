@@ -18,8 +18,8 @@ enum Press {
 }
 
 /// Virtual-key codes: F6, F7, F8 and NumPad 4 (script commands), NumPad 1, 2, 3 (cash), NumPad 5-9,
-/// 0 and Decimal (teleport, notices, vehicle), NumPad + and - (one bank dollar out and back).
-const KEYS: [(i32, Press); 17] = [
+/// 0 and Decimal (teleport, notices, vehicle), NumPad + and - (one bank dollar out and back), * (repair), / (refresh the displays).
+const KEYS: [(i32, Press); 18] = [
     (0x75, Press::Run2(Action::Read)),
     (0x76, Press::Run2(Action::SkipHour)),
     (0x77, Press::Run2(Action::Save)),
@@ -37,6 +37,7 @@ const KEYS: [(i32, Press); 17] = [
     (0x6B, Press::Money(MoneyAction::BankTake)),
     (0x6D, Press::Money(MoneyAction::BankGive)),
     (0x6A, Press::Money(MoneyAction::BankRepair)),
+    (0x6F, Press::Money(MoneyAction::BankRefresh)),
 ];
 
 pub struct NativeGame {

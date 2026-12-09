@@ -161,7 +161,7 @@ fn run() {
         Default::default()
     };
     let purse = if cfg.run3 {
-        build_purse(&mut log, &cfg, &funcs, &globals)
+        build_purse(&mut log, &cfg, &funcs, &globals, image.base)
     } else {
         None
     };
@@ -339,6 +339,7 @@ fn build_purse(
     cfg: &config::Config,
     funcs: &Named,
     globals: &Named,
+    image_base: usize,
 ) -> Option<inventory::GamePurse> {
     let missing = |what: &str, name: &str| {
         let m = format!("run3: {what} {name} is missing: no cash experiments");
@@ -374,6 +375,18 @@ fn build_purse(
             item: id("CASH_ITEM")?,
             add_reason: id("CASH_ADD_REASON")?,
             remove_reason: id("CASH_REMOVE_REASON")?,
+            refresh: match (
+                cfg.layout.get("BUS_CELL_RVA"),
+                cfg.layout.get("BUS_FLAG"),
+                cfg.layout.get("BUS_PENDING"),
+            ) {
+                (Some(cell), Some(flag), Some(pending)) => Some(inventory::Refresh {
+                    cell: image_base + cell,
+                    flag: *flag,
+                    pending: *pending,
+                }),
+                _ => None,
+            },
         })
     })();
     match result {

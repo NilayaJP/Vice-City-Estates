@@ -32,6 +32,15 @@ pub trait Purse {
     fn read(&mut self) -> Result<Snapshot, String>;
     /// Like [`Purse::read`] without the item headers and the game's total: cheaper, for the bank
     /// checks. The total of such a snapshot is not set.
+    /// Asks the game to post its cash event again (sets its one-shot flag); the text says what was
+    /// there before.
+    fn refresh_displays(&mut self) -> Result<String, String> {
+        Err("no refresh path".into())
+    }
+    /// The refresh flag and the pending-event counter now, for the log.
+    fn refresh_state(&mut self) -> Option<String> {
+        None
+    }
     fn read_counts(&mut self) -> Result<Snapshot, String> {
         self.read()
     }
@@ -56,6 +65,8 @@ pub enum MoneyAction {
     /// Gives one dollar back to the first stack that holds exactly one dollar less than a full
     /// bank stack (the leftover of an interrupted test).
     BankRepair,
+    /// Sets the game's refresh flag so HUD, map and phone show the current bank count.
+    BankRefresh,
 }
 
 /// The experiments never move more than this.
@@ -80,6 +91,8 @@ pub struct MoneyPlan {
     checks: Vec<Check>,
     /// Dollars taken from the bank and not yet given back, and the stack they came from.
     bank_owed: Option<(usize, i64)>,
+    /// When the refresh flag is read again to see whether the game took it.
+    refresh_checks: Vec<u64>,
 }
 
 impl MoneyPlan {
@@ -101,6 +114,14 @@ impl MoneyPlan {
             Some(MoneyAction::Give) => self.change(purse, false, now, out),
             Some(MoneyAction::BankTake) => self.bank(purse, true, now, out),
             Some(MoneyAction::BankGive) => self.bank(purse, false, now, out),
+            Some(MoneyAction::BankRefresh) => {
+                match purse.refresh_displays() {
+                    Ok(s) => out.push(format!("BANK {s}")),
+                    Err(e) => out.push(format!("BANK refresh not done: {e}")),
+                }
+                self.refresh_checks.push(now + 1_000);
+                self.refresh_checks.push(now + 3_000);
+            }
             Some(MoneyAction::BankRepair) => {
                 if self.bank_owed.is_none() {
                     if let Ok(s) = purse.read_counts() {
@@ -116,6 +137,15 @@ impl MoneyPlan {
                 }
             }
             None => {}
+        }
+        let (ripe, waiting): (Vec<u64>, Vec<u64>) = std::mem::take(&mut self.refresh_checks)
+            .into_iter()
+            .partition(|t| now >= *t);
+        self.refresh_checks = waiting;
+        for _ in ripe {
+            if let Some(s) = purse.refresh_state() {
+                out.push(format!("BANK {s}"));
+            }
         }
         let (due, later): (Vec<Check>, Vec<Check>) = std::mem::take(&mut self.checks)
             .into_iter()
@@ -497,6 +527,17 @@ mod tests {
         let out = run(&mut plan, &mut purse, Some(MoneyAction::BankRepair), 10);
         assert!(out[0].contains("stack 3 1499999 -> 1500000"), "{out:?}");
         assert_eq!(purse.bank, vec![1_500_000, 1_500_000, 1_000_000]);
+    }
+
+    #[test]
+    fn a_purse_without_a_refresh_path_says_so() {
+        let (mut plan, mut purse) = (MoneyPlan::new(), bank_purse());
+        let out = run(&mut plan, &mut purse, Some(MoneyAction::BankRefresh), 0);
+        assert!(
+            out[0].contains("refresh not done: no refresh path"),
+            "{out:?}"
+        );
+        assert!(run(&mut plan, &mut purse, None, 5000).is_empty());
     }
 
     #[test]
