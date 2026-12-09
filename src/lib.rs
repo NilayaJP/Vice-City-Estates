@@ -9,13 +9,23 @@
 //! finds the game's script commands by id (`natives.rs`) and offers three supervised
 //! experiments on F6, F7 and F8 (`run2.rs`).
 
+#[allow(dead_code)] // not wired to the game yet: tested offline first
+mod canvas;
 mod config;
 mod core;
+#[allow(dead_code)] // not wired to the game yet: tested offline first
+mod gate;
+#[allow(dead_code)] // not wired to the game yet: tested offline first
+mod gfx;
 mod inventory;
+#[allow(dead_code)] // not wired to the game yet: tested offline first
+mod menu_view;
 #[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
 mod money;
 mod native_game;
 mod natives;
+#[allow(dead_code)] // not wired to the game yet: tested offline first
+mod overlay_window;
 mod probe;
 #[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
 mod run2;
