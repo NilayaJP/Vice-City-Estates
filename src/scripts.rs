@@ -266,6 +266,8 @@ pub enum Action {
     Directories,
     /// A snapshot of the user-interface state (see `ui_probe`).
     Ui,
+    /// A dump of the engine's vehicle record list and the vehicle registry tables.
+    Vehicles,
     /// A numbered marker line in the log, to tell later which step of the session a log line or
     /// a snapshot belongs to.
     Note,
@@ -278,6 +280,8 @@ pub struct Plan {
     notes: u32,
     ui: Option<crate::ui_probe::UiLayout>,
     ui_last: Option<std::collections::BTreeSet<u32>>,
+    veh: Option<crate::vehicles::VehLayout>,
+    veh_dump: crate::vehicles::Dumper,
 }
 
 impl Plan {
@@ -288,7 +292,15 @@ impl Plan {
             notes: 1,
             ui: None,
             ui_last: None,
+            veh: None,
+            veh_dump: crate::vehicles::Dumper::new(),
         }
+    }
+
+    /// Adds the vehicle record dump.
+    pub fn with_vehicles(mut self, veh: Option<crate::vehicles::VehLayout>) -> Plan {
+        self.veh = veh;
+        self
     }
 
     /// Adds the user-interface snapshot.
@@ -326,6 +338,17 @@ impl Plan {
             Some(Action::Ui) => match &self.ui {
                 Some(l) => crate::ui_probe::snapshot(mem, l, &mut self.ui_last, out),
                 None => out.push("UI snapshot: the [layout] entries for it are missing".into()),
+            },
+            Some(Action::Vehicles) => match &self.veh {
+                Some(v) => {
+                    let statics: Vec<(usize, usize)> = threads(mem, l)
+                        .map(|t| t.iter().map(|t| (t.base, t.len)).collect())
+                        .unwrap_or_default();
+                    let dir = self.dir.clone();
+                    self.veh_dump.dump(mem, v, &statics, &dir, out);
+                }
+                None => out
+                    .push("VEHICLES the [layout] entries VEH_LIST and REG_BASE are missing".into()),
             },
             Some(Action::Note) => {
                 out.push(format!(
