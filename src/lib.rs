@@ -198,10 +198,10 @@ fn run() {
             ));
         }
         if run4.is_some() {
-            log.line("run4: NumPad 5 marks the position, 6 teleports back, 7 turns, 8 shows a notice, 9 clears it, 0 reads the vehicle, Decimal marks it as owned");
+            log.line("run4: NumPad 5 marks the position, 6 teleports back, 7 turns, 8 shows a notice, 9 clears it, 0 reads the vehicle");
         }
         if run5.is_some() {
-            log.line("run5: Home lists the script threads, Insert takes a snapshot of their data into a file, Page Down logs the save block directories (read-only)");
+            log.line("run5: hold NumPad Decimal and press 1 to list the script threads, 2 to take a snapshot of their data into a file, 3 to log the save block directories (read-only)");
         }
         if purse.is_some() {
             log.line("run3: NumPad 1 reads the cash, 2 takes one dollar, 3 gives one dollar");

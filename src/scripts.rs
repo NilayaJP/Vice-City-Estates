@@ -2,13 +2,13 @@
 //!
 //! The scripts keep their state (including whatever lists the player's vehicles) in a data block
 //! of their own, and the save writer keeps a directory of the blocks it saves. Nothing here
-//! writes to the game. Three keys:
+//! writes to the game. Three keys (hold NumPad Decimal and press NumPad 1, 2 or 3):
 //!
-//! * **Home** lists the running script threads (id, name hash, program hash, data size).
-//! * **Insert** copies the data block of every running thread into a numbered file next to the
+//! * **Decimal + 1** lists the running script threads (id, name hash, program hash, data size).
+//! * **Decimal + 2** copies the data block of every running thread into a numbered file next to the
 //!   probe log (`estates-snap-NN.bin`) and logs what was taken. Two snapshots taken before and
 //!   after something happens in the game are compared offline.
-//! * **Page Down** logs the save writer's block directories (name hash, offset, length of every
+//! * **Decimal + 3** logs the save writer's block directories (name hash, offset, length of every
 //!   saved block), which tells which thread's data is saved.
 //!
 //! All structure offsets come from the private settings file (`[layout]`). The logic reads memory

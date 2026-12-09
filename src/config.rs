@@ -36,7 +36,7 @@
 //! enabled = on                   # Home, Insert, Page Down: read-only look at the script data (see scripts.rs)
 //!
 //! [run4]
-//! enabled = on                   # NumPad 5-9, 0 and Decimal: teleport, notices, vehicle (see run4.rs)
+//! enabled = on                   # NumPad 5-9 and 0: teleport, notices, vehicle (see run4.rs)
 //! ```
 
 use std::collections::HashMap;

@@ -75,6 +75,8 @@ pub enum Action {
     Notice,
     NoticeClear,
     VehicleInfo,
+    /// No key is bound to it any more (the flag alone neither persists nor lists a vehicle).
+    #[allow(dead_code)]
     OwnVehicle,
 }
 
