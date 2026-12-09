@@ -20,7 +20,10 @@ pub const CLOCK_ADD: &str = "ADD_TO_CLOCK_TIME";
 pub const AUTOSAVE: &str = "DO_AUTOSAVE";
 pub const AUTOSAVE_BUSY: &str = "IS_AUTOSAVE_IN_PROGRESS";
 
-pub const ALL_COMMANDS: [&str; 7] = [
+pub const INTERIOR_LOCATION: &str = "GET_INTERIOR_LOCATION_AND_NAME";
+
+pub const ALL_COMMANDS: [&str; 8] = [
+    INTERIOR_LOCATION,
     PLAYER_PED,
     ENTITY_COORDS,
     CLOCK_HOURS,
@@ -34,6 +37,8 @@ pub const ALL_COMMANDS: [&str; 7] = [
 pub trait Game {
     /// Calls a command by name; `None` if it is not available (not found, or not configured).
     fn call(&mut self, name: &str, args: &Args, results: u32) -> Option<Results>;
+    /// Whether a command can be called (checked without calling it).
+    fn available(&self, name: &str) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +46,16 @@ pub enum Action {
     Read,
     SkipHour,
     Save,
+    /// NumPad 4: list the game's interiors (where they are, their name hashes).
+    Interiors,
 }
+
+/// Interior handles tried (small whole numbers; the game answers with nothing for a bad one).
+const INTERIOR_HANDLES: u32 = 4096;
+/// Handles tried per frame, so the scan never costs a visible hitch.
+const INTERIOR_PER_FRAME: u32 = 64;
+/// The scan stops listing after this many interiors.
+const INTERIOR_MAX: u32 = 400;
 
 /// How often the autosave state is asked, and when we give up.
 const SAVE_POLL_MS: u64 = 100;
@@ -53,6 +67,12 @@ const RECHECK_MS: u64 = 2_000;
 pub struct Plan {
     save: Option<Save>,
     recheck: Option<u64>,
+    scan: Option<Scan>,
+}
+
+struct Scan {
+    next: u32,
+    found: u32,
 }
 
 struct Save {
@@ -76,6 +96,18 @@ impl Plan {
     ) {
         match action {
             Some(Action::Read) => read(game, out),
+            Some(Action::Interiors) => {
+                if self.scan.is_some() {
+                    out.push("INTERIOR scan ignored: it is still running".into());
+                } else if !game.available(INTERIOR_LOCATION) {
+                    out.push(format!(
+                        "INTERIOR not possible: {INTERIOR_LOCATION} is not available"
+                    ));
+                } else {
+                    out.push("INTERIOR scan started".into());
+                    self.scan = Some(Scan { next: 1, found: 0 });
+                }
+            }
             Some(Action::SkipHour) => skip_hour(game, now, &mut self.recheck, out),
             Some(Action::Save) => {
                 if self.save.is_some() {
@@ -85,6 +117,42 @@ impl Plan {
                 }
             }
             None => {}
+        }
+        if let Some(scan) = &mut self.scan {
+            let end = (scan.next + INTERIOR_PER_FRAME).min(INTERIOR_HANDLES + 1);
+            for handle in scan.next..end {
+                if scan.found >= INTERIOR_MAX {
+                    break;
+                }
+                let mut buf = [0u64; 3];
+                let mut args = Args::new();
+                args.u32(handle)
+                    .ptr(buf.as_mut_ptr())
+                    .ptr(buf[2..].as_mut_ptr());
+                if game.call(INTERIOR_LOCATION, &args, 0).is_none() {
+                    break;
+                }
+                if buf[2] != 0 {
+                    scan.found += 1;
+                    let f = |v: u64| f32::from_bits(v as u32);
+                    out.push(format!(
+                        "INTERIOR handle {handle} at ({:.1}, {:.1}, {:.1}) name {:016X}",
+                        f(buf[0]),
+                        f(buf[0] >> 32),
+                        f(buf[1]),
+                        buf[2]
+                    ));
+                }
+            }
+            scan.next = end;
+            if scan.next > INTERIOR_HANDLES || scan.found >= INTERIOR_MAX {
+                out.push(format!(
+                    "INTERIOR scan done: {} found among {} handles",
+                    scan.found,
+                    scan.next - 1
+                ));
+                self.scan = None;
+            }
         }
         if self.recheck.is_some_and(|due| now >= due) {
             self.recheck = None;
@@ -207,9 +275,14 @@ mod tests {
         missing: Vec<&'static str>,
         refuse_save: bool,
         never_finish: bool,
+        interior_calls: u32,
     }
 
     impl Game for Fake {
+        fn available(&self, name: &str) -> bool {
+            !self.missing.contains(&name)
+        }
+
         fn call(&mut self, name: &str, args: &Args, _results: u32) -> Option<Results> {
             if self.missing.contains(&name) {
                 return None;
@@ -244,6 +317,23 @@ mod tests {
                         }
                     }
                     r.0[0] = busy as u64;
+                }
+                INTERIOR_LOCATION => {
+                    // args: handle, pointer to the vector (two cells), pointer to the name cell
+                    let (handle, vec_out, name_out) = (
+                        args.cells()[0] as u32,
+                        args.cells()[1] as *mut u64,
+                        args.cells()[2] as *mut u64,
+                    );
+                    self.interior_calls += 1;
+                    if handle == 7 || handle == 4000 {
+                        // SAFETY: the plan passes pointers into its own buffer.
+                        unsafe {
+                            *vec_out = 1.5f32.to_bits() as u64 | (2.5f32.to_bits() as u64) << 32;
+                            *vec_out.add(1) = 3.5f32.to_bits() as u64;
+                            *name_out = 0xABCD_0000 + u64::from(handle);
+                        }
+                    }
                 }
                 other => panic!("unexpected command {other}"),
             }
@@ -354,6 +444,57 @@ mod tests {
             }
         }
         assert!(last[0].contains("giving up"), "{last:?}");
+    }
+
+    #[test]
+    fn the_interior_scan_lists_valid_handles_a_slice_per_frame() {
+        let (mut plan, mut game) = (Plan::new(), Fake::default());
+        let out = run(&mut plan, &mut game, Some(Action::Interiors), 0);
+        assert_eq!(out[0], "INTERIOR scan started");
+        assert_eq!(
+            game.interior_calls, INTERIOR_PER_FRAME,
+            "one slice in the first frame"
+        );
+        let mut lines = out;
+        let mut frames = 1;
+        while !lines.last().unwrap().contains("scan done") {
+            lines.extend(run(&mut plan, &mut game, None, frames * 16));
+            frames += 1;
+            assert!(frames < 200);
+        }
+        assert_eq!(
+            frames,
+            u64::from(INTERIOR_HANDLES / INTERIOR_PER_FRAME),
+            "the whole range in slices"
+        );
+        assert_eq!(game.interior_calls, INTERIOR_HANDLES);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "INTERIOR handle 7 at (1.5, 2.5, 3.5) name 00000000ABCD0007"),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("handle 4000")), "{lines:?}");
+        assert!(
+            lines.last().unwrap().contains("2 found among 4096 handles"),
+            "{lines:?}"
+        );
+        assert!(run(&mut plan, &mut game, None, 99_999).is_empty());
+        // a second scan can start again; a missing command is reported
+        assert_eq!(
+            run(&mut plan, &mut game, Some(Action::Interiors), 0)[0],
+            "INTERIOR scan started"
+        );
+        let mut plan = Plan::new();
+        let mut game = Fake {
+            missing: vec![INTERIOR_LOCATION],
+            ..Fake::default()
+        };
+        assert!(run(&mut plan, &mut game, Some(Action::Interiors), 0)[0].contains("not available"));
+        assert_eq!(
+            game.interior_calls, 0,
+            "nothing is called when the command is missing"
+        );
     }
 
     #[test]

@@ -228,7 +228,7 @@ fn finds_script_commands_by_their_id_and_keeps_the_frame_running() {
     assert!(log.contains("PLAYER_PED_ID at rva 0x5000"), "{log}");
     assert!(log.contains("GET_CLOCK_HOURS not found"), "{log}");
     assert!(
-        log.contains("run2: F6") && log.contains("(1 of 7 commands found)"),
+        log.contains("run2: F6") && log.contains("(1 of 8 commands found)"),
         "{log}"
     );
     // the frame hook runs the experiments' per-frame step (no key is down) and the original

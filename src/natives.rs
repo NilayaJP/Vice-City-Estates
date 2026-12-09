@@ -144,6 +144,11 @@ impl Args {
     pub fn handle(&mut self, h: Handle) -> &mut Self {
         self.push(&h.0)
     }
+
+    /// A pointer to a buffer the command writes to (it must stay valid during the call).
+    pub fn ptr<T>(&mut self, p: *mut T) -> &mut Self {
+        self.push(&[p as usize as u64])
+    }
 }
 
 /// The result cells of one call.

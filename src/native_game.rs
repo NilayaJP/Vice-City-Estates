@@ -16,13 +16,14 @@ enum Press {
 }
 
 /// Virtual-key codes: F6, F7, F8 (script commands) and NumPad 1, 2, 3 (cash).
-const KEYS: [(i32, Press); 6] = [
+const KEYS: [(i32, Press); 7] = [
     (0x75, Press::Run2(Action::Read)),
     (0x76, Press::Run2(Action::SkipHour)),
     (0x77, Press::Run2(Action::Save)),
     (0x61, Press::Money(MoneyAction::Read)),
     (0x62, Press::Money(MoneyAction::Take)),
     (0x63, Press::Money(MoneyAction::Give)),
+    (0x64, Press::Run2(Action::Interiors)),
 ];
 
 pub struct NativeGame {
@@ -36,6 +37,10 @@ impl NativeGame {
 }
 
 impl Game for NativeGame {
+    fn available(&self, name: &str) -> bool {
+        self.handlers.contains_key(name)
+    }
+
     fn call(&mut self, name: &str, args: &Args, results: u32) -> Option<Results> {
         let handler = *self.handlers.get(name)?;
         // SAFETY: `handler` was found by its id in this build's code, the plan passes the argument
