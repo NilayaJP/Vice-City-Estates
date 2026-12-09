@@ -1,131 +1,385 @@
 # Art prompts for Vice City Estates
 
-Prompts for an image generator (any), so the mod gets a consistent set of icons and pictures. Nothing here
-needs game assets: every prompt describes original artwork. Do not feed the generator screenshots, logos or
-fonts from the game, and avoid asking for any publisher's logo or lettering.
+Every prompt below is complete: copy the grey block, paste it into the image generator, save the result
+under the given file name in `assets/`. No game assets are needed or wanted: do not feed screenshots, logos
+or fonts from the game, and do not ask for any publisher's logo or lettering. Generate 3 to 4 variants and keep
+the best. If something looks off-style, regenerate and add: *match the palette and line weight of the previous image*.
 
-How to use: paste the **style block** in front of every prompt (it keeps the set consistent), then the
-prompt of the item. Generate 4 variants, keep the best, and save it under the file name given next to the
-prompt. Sizes are what the mod needs; generate larger and downscale if the generator has fixed sizes.
+Size and format are given above each prompt; generate larger and downscale if the generator has fixed sizes.
+Files marked transparent need a transparent PNG (ask the generator for a transparent background, or remove the
+background afterwards).
 
-## 0. Style block (put this in front of every prompt)
-
-> Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral, hot pink, teal, deep
-> purple), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high
-> contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no
-> people's faces. Centered subject, plain background.
-
-Variants of the block:
-- **Icon set:** add "single object, flat vector icon, 2 px consistent outline, rounded corners, no
-  gradient background, transparent background, square canvas with 10 % margin".
-- **Illustration:** add "wide establishing shot, golden hour, soft haze, slightly stylized, not photographic".
-- **Banner/background:** add "wide panoramic composition with empty space on the left third for UI text".
-
-Palette to keep across the set (hex): coral `#FF6B6B`, hot pink `#FF2E93`, teal `#2EC4B6`,
-deep purple `#2B1B4A`, sand `#F6E7C8`, warm white `#FFF8EE`. Match the existing `assets/banner.jpeg` when
-in doubt.
+> Palette across the set: coral `#FF6B6B`, hot pink `#FF2E93`, teal `#2EC4B6`, deep purple `#2B1B4A`, sand
+> `#F6E7C8`, warm white `#FFF8EE`. The existing `assets/banner.jpeg` is the reference for the look.
 
 ## 1. Mod identity
 
-| File | Size | Prompt |
-|---|---|---|
-| `assets/logo-mark.png` | 1024x1024, transparent | A single emblem: a stylized house silhouette with a palm tree growing from its roof and a small key in front, inside a rounded shield; flat vector, glowing teal and pink outline. |
-| `assets/logo-wide.png` | 2048x512, transparent | The same emblem on the left, empty space on the right (text is added later in an editor). |
-| `assets/banner.jpeg` | 1920x640 | Panoramic skyline of low pastel apartment blocks, a beach house and a marina at sunset, palm trees, empty space on the left third. (A banner already exists; this is a variant.) |
-| `assets/social-preview.png` | 1280x640 | Square-ish emblem centered on the sunset gradient, large safe margin for a repository preview. |
-| `assets/favicon.png` | 256x256 | The house-and-palm emblem reduced to the simplest possible shape, two colors. |
+Logo, banner, favicon.
 
-## 2. Property pictures (one per kind, shown in the phone app and menu)
+### `assets/logo-mark.png`  (1024x1024, transparent)
 
-Size 1024x640, illustration variant. One picture per property kind in the catalog.
+```
+A single emblem: a stylized house silhouette with a palm tree growing from its roof and a small key in front, inside a rounded shield, glowing teal and pink outline. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
 
-| File | Kind | Prompt |
-|---|---|---|
-| `assets/prop-apartment.png` | Apartment / loft | A pastel art-deco apartment building with balconies and a neon rooftop sign shape (no letters), a small street with palms in front. |
-| `assets/prop-beach-house.png` | Beach house | A single-storey beach bungalow on stilts with a wooden deck, hammock, surfboard against the wall, ocean behind. |
-| `assets/prop-villa.png` | Villa | A large white villa with terraced pool, columns, red tile roof and a private driveway with a gate. |
-| `assets/prop-penthouse.png` | Penthouse | The top floor of a glass tower at night, rooftop terrace with a small pool, city lights below. |
-| `assets/prop-houseboat.png` | Houseboat | A two-deck houseboat moored at a marina pier, string lights, small dinghy, calm water. |
-| `assets/prop-fixer.png` | Run-down property | A shabby house with boarded windows, peeling paint, overgrown yard and a "for sale" sign shape (no letters). |
+### `assets/logo-wide.png`  (2048x512, transparent)
 
-## 3. Menu and phone UI icons
+```
+The same emblem on the left, the right two thirds left empty (text is added later in an editor). Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, wide canvas, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
 
-Icon set variant, 256x256, transparent. These match the pages of the phone menu.
+### `assets/banner.jpeg`  (1920x640)
 
-| File | Meaning | Prompt |
-|---|---|---|
-| `assets/ui-for-sale.png` | Properties for sale | A yard sign on a post with a small house on it. |
-| `assets/ui-owned.png` | My properties | A ring of keys with a house-shaped tag. |
-| `assets/ui-upgrades.png` | Upgrades | A hammer crossed with a paint roller. |
-| `assets/ui-statement.png` | Account statement | A ledger page with coin stack and a check mark. |
-| `assets/ui-buy-cash.png` | Pay in cash | A banknote with a dollar sign shape (no text), simple. |
-| `assets/ui-finance.png` | Finance / mortgage | A house with a calendar page and a coin. |
-| `assets/ui-sell.png` | Sell | A house with an arrow pointing out and a coin. |
-| `assets/ui-travel.png` | Travel to the property | A map pin with a dotted path and a small car. |
-| `assets/ui-time-skip.png` | Skip time | A clock with a fast-forward arrow. |
-| `assets/ui-settings.png` | Options | A gear with a small slider. |
-| `assets/ui-back.png` | Back | A rounded left arrow. |
-| `assets/ui-phone-app.png` | The phone app icon | A rounded square app tile: house silhouette over a sunset gradient, coin in the corner; this is the app's icon in the phone list. |
+```
+Panoramic skyline of low pastel apartment blocks, a beach house and a marina at sunset, palm trees, empty left third. (A banner exists; this is a variant.) Wide panoramic composition with empty space for UI text, low contrast so text stays readable. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
 
-## 4. Upgrade icons (6, one per upgrade)
+### `assets/social-preview.png`  (1280x640)
 
-Icon set variant, 256x256, transparent.
+```
+The house-and-palm emblem centered on the sunset gradient with a large safe margin, for a repository preview image. Wide panoramic composition with empty space for UI text, low contrast so text stays readable. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
 
-| File | Upgrade | Prompt |
-|---|---|---|
-| `assets/up-alarm-basic.png` | Basic alarm | A small siren with one sound wave. |
-| `assets/up-alarm-pro.png` | Pro alarm | A siren plus a camera dome, three sound waves. |
-| `assets/up-garage.png` | Garage extension | A garage door half open with a plus sign. |
-| `assets/up-storage.png` | Storage extension | A stack of crates and a shelf with a plus sign. |
-| `assets/up-furnishing-basic.png` | Basic furnishing | A simple sofa and a lamp. |
-| `assets/up-furnishing-premium.png` | Premium furnishing | A designer sofa, a chandelier and a framed picture, sparkle accent. |
+### `assets/favicon.png`  (256x256, transparent)
 
-## 5. Event notices (5, shown as a small banner when something happens)
+```
+The house-and-palm emblem reduced to the simplest possible shape, two colors only. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
 
-Icon set variant, 256x256, transparent. Use red and amber accents for these.
+## 2. Property pictures
 
-| File | Event | Prompt |
-|---|---|---|
-| `assets/ev-burglary.png` | Burglary | A masked silhouette (no face) climbing through a window, crowbar. |
-| `assets/ev-raid.png` | Police raid | A police light bar with a door ram. |
-| `assets/ev-gang.png` | Gang attack | A broken window with a thrown brick and a spray-paint tag shape (no letters). |
-| `assets/ev-weather.png` | Storm damage | A house with a lightning bolt and torn roof tiles flying off. |
-| `assets/ev-complaint.png` | Neighbour complaint | A speech bubble with an exclamation mark above a small house, a fine slip beside it. |
+One per property kind, shown in the phone app and menu.
 
-## 6. Map pins and world markers
+### `assets/prop-apartment.png`  (1024x640)
 
-Icon set variant, 128x128, transparent, very simple (they are tiny on the map).
+```
+A pastel art-deco apartment building with balconies and a neon rooftop sign shape (no letters), a small street with palms in front. Wide establishing shot, golden hour, soft haze, slightly stylized, not photographic. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
 
-| File | Meaning | Prompt |
-|---|---|---|
-| `assets/pin-for-sale.png` | Property for sale | A teal map pin with a tiny house cut-out. |
-| `assets/pin-owned.png` | Owned property | A gold map pin with a key cut-out. |
-| `assets/pin-garage.png` | Garage / vehicle slot | A pink map pin with a car silhouette cut-out. |
-| `assets/pin-boat.png` | Houseboat | A blue map pin with a boat silhouette cut-out. |
+### `assets/prop-beach-house.png`  (1024x640)
+
+```
+A single-storey beach bungalow on stilts with a wooden deck, a hammock, a surfboard against the wall, the ocean behind. Wide establishing shot, golden hour, soft haze, slightly stylized, not photographic. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/prop-villa.png`  (1024x640)
+
+```
+A large white villa with a terraced pool, columns, red tile roof and a private driveway with a gate. Wide establishing shot, golden hour, soft haze, slightly stylized, not photographic. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/prop-penthouse.png`  (1024x640)
+
+```
+The top floor of a glass tower at night, rooftop terrace with a small pool, city lights below. Wide establishing shot, golden hour, soft haze, slightly stylized, not photographic. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/prop-houseboat.png`  (1024x640)
+
+```
+A two-deck houseboat moored at a marina pier, string lights, a small dinghy, calm water. Wide establishing shot, golden hour, soft haze, slightly stylized, not photographic. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/prop-fixer.png`  (1024x640)
+
+```
+A shabby house with boarded windows, peeling paint, an overgrown yard and a for-sale sign shape (no letters). Wide establishing shot, golden hour, soft haze, slightly stylized, not photographic. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+## 3. Menu and phone icons
+
+256x256, transparent. One per page or action of the phone menu.
+
+### `assets/ui-for-sale.png`  (256x256, transparent)
+
+```
+Properties for sale - A yard sign on a post with a small house on it. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-owned.png`  (256x256, transparent)
+
+```
+My properties - A ring of keys with a house-shaped tag. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-upgrades.png`  (256x256, transparent)
+
+```
+Upgrades - A hammer crossed with a paint roller. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-statement.png`  (256x256, transparent)
+
+```
+Account statement - A ledger page with a coin stack and a check mark. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-buy-cash.png`  (256x256, transparent)
+
+```
+Pay in cash - A banknote with a dollar sign shape (no other text), simple. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-finance.png`  (256x256, transparent)
+
+```
+Finance / mortgage - A house with a calendar page and a coin. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-sell.png`  (256x256, transparent)
+
+```
+Sell - A house with an arrow pointing out and a coin. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-travel.png`  (256x256, transparent)
+
+```
+Travel to the property - A map pin with a dotted path and a small car. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-time-skip.png`  (256x256, transparent)
+
+```
+Skip time - A clock with a fast-forward arrow. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-settings.png`  (256x256, transparent)
+
+```
+Options - A gear with a small slider. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-back.png`  (256x256, transparent)
+
+```
+Back - A rounded left arrow. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-phone-app.png`  (256x256, transparent)
+
+```
+The phone app icon - A rounded-square app tile: a house silhouette over a sunset gradient with a small coin in the corner. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+## 4. Upgrade icons
+
+256x256, transparent.
+
+### `assets/up-alarm-basic.png`  (256x256, transparent)
+
+```
+Basic alarm - A small siren with one sound wave. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/up-alarm-pro.png`  (256x256, transparent)
+
+```
+Pro alarm - A siren plus a camera dome, three sound waves. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/up-garage.png`  (256x256, transparent)
+
+```
+Garage extension - A garage door half open with a plus sign. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/up-storage.png`  (256x256, transparent)
+
+```
+Storage extension - A stack of crates and a shelf with a plus sign. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/up-furnishing-basic.png`  (256x256, transparent)
+
+```
+Basic furnishing - A simple sofa and a lamp. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/up-furnishing-premium.png`  (256x256, transparent)
+
+```
+Premium furnishing - A designer sofa, a chandelier and a framed picture, a sparkle accent. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+## 5. Event notices
+
+256x256, transparent, red and amber accents.
+
+### `assets/ev-burglary.png`  (256x256, transparent)
+
+```
+Burglary - A masked silhouette (no face) climbing through a window with a crowbar. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Use red and amber accents. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ev-raid.png`  (256x256, transparent)
+
+```
+Police raid - A police light bar with a door ram. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Use red and amber accents. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ev-gang.png`  (256x256, transparent)
+
+```
+Gang attack - A broken window with a thrown brick and a spray-paint tag shape (no letters). Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Use red and amber accents. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ev-weather.png`  (256x256, transparent)
+
+```
+Storm damage - A house with a lightning bolt and torn roof tiles flying off. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Use red and amber accents. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ev-complaint.png`  (256x256, transparent)
+
+```
+Neighbour complaint - A speech bubble with an exclamation mark above a small house, a fine slip beside it. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Use red and amber accents. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+## 6. Map pins
+
+128x128, transparent, very simple (they are tiny on the map).
+
+### `assets/pin-for-sale.png`  (128x128, transparent)
+
+```
+Property for sale - A teal map pin with a tiny house cut-out. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Extremely simple, readable at 24 px. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/pin-owned.png`  (128x128, transparent)
+
+```
+Owned property - A gold map pin with a key cut-out. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Extremely simple, readable at 24 px. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/pin-garage.png`  (128x128, transparent)
+
+```
+Garage / vehicle slot - A pink map pin with a car silhouette cut-out. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Extremely simple, readable at 24 px. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/pin-boat.png`  (128x128, transparent)
+
+```
+Houseboat - A blue map pin with a boat silhouette cut-out. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Extremely simple, readable at 24 px. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
 
 ## 7. Backgrounds
 
-Banner/background variant. They sit behind the menu and in the launcher page.
+Behind the menu and in the launcher page.
 
-| File | Size | Prompt |
-|---|---|---|
-| `assets/bg-menu.jpg` | 1920x1080 | Soft blurred skyline at dusk with palm silhouettes, low contrast so text stays readable, empty center. |
-| `assets/bg-night.jpg` | 1920x1080 | The same skyline at night, neon reflections on water, even lower contrast. |
-| `assets/bg-paper.png` | 1024x1024, tileable | A faint paper-grain pattern with tiny pastel house outlines, seamless tile, very low contrast. |
+### `assets/bg-menu.jpg`  (1920x1080)
 
-## 8. Optional extras
+```
+Soft blurred skyline at dusk with palm silhouettes, empty center. Wide panoramic composition with empty space for UI text, low contrast so text stays readable. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
 
-- **Sticker pack (6, 512x512 transparent):** a smiling house character holding a key, a coin, a sold sign,
-  a "keys!" gesture, a worried face in a storm, a sleeping house. Flat vector, no text.
-- **Loading tip art (1920x1080):** a quiet street of villas with a golden glow; used behind short tips.
-- **Trophy/milestone badges (6, 256x256):** first property, five properties, first sale with profit, a
-  paid-off loan, a full garage, a year as landlord. Medal shapes with the matching icon inside.
+### `assets/bg-night.jpg`  (1920x1080)
 
-## 9. After generating
+```
+The same skyline at night, neon reflections on water, even lower contrast. Wide panoramic composition with empty space for UI text, low contrast so text stays readable. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
 
-1. Keep only your own generations; do not edit in anything from the game.
-2. Save PNGs with transparency where marked; JPEG for the large backgrounds.
-3. Keep the files under `assets/` with the names above; the mod reads them only when a loader exists, so
-   adding files is safe.
-4. If something looks off-style, regenerate with the style block plus "match the previous image's palette
-   and line weight".
+### `assets/bg-paper.png`  (1024x1024, seamless tile)
+
+```
+A faint paper-grain pattern with tiny pastel house outlines. Seamless tileable pattern, very low contrast. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+## 8. Vehicles and phone vehicle app (for the vehicle work)
+
+Planned: registered personal vehicles, garage slots and a vehicle app in the phone.
+
+### `assets/ui-vehicles.png`  (256x256, transparent)
+
+```
+My vehicles - A sports car seen from the front with a small tracker signal wave above it. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-request-vehicle.png`  (256x256, transparent)
+
+```
+Request a vehicle - A car with a map pin and a downward arrow, as if it is being delivered. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-garage-slot.png`  (256x256, transparent)
+
+```
+Garage slot - A row of three garage bays, one occupied by a car silhouette. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-restore-vehicle.png`  (256x256, transparent)
+
+```
+Restore a destroyed vehicle - A car outline with a wrench and a circular restore arrow. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/ui-register-vehicle.png`  (256x256, transparent)
+
+```
+Register a vehicle - A car with a small tag and a check mark. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+## 9. Optional extras
+
+Stickers, loading art and milestone badges.
+
+### `assets/sticker-house-key.png`  (512x512, transparent)
+
+```
+A smiling house character holding a key, flat vector sticker. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/sticker-sold.png`  (512x512, transparent)
+
+```
+A house character holding a sold sign shape (no letters), happy. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/sticker-storm.png`  (512x512, transparent)
+
+```
+A worried house character under a storm cloud. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/loading-street.jpg`  (1920x1080)
+
+```
+A quiet street of villas with a golden glow, used behind short tips. Wide panoramic composition with empty space for UI text, low contrast so text stays readable. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/badge-first-property.png`  (256x256, transparent)
+
+```
+Medal badge - a bronze medal with a small house inside. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/badge-five-properties.png`  (256x256, transparent)
+
+```
+Medal badge - a silver medal with five tiny houses in a row. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/badge-profit-sale.png`  (256x256, transparent)
+
+```
+Medal badge - a gold medal with a house and an upward arrow. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/badge-loan-paid.png`  (256x256, transparent)
+
+```
+Medal badge - a medal with a broken chain link and a coin. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/badge-full-garage.png`  (256x256, transparent)
+
+```
+Medal badge - a medal with a garage full of tiny cars. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
+
+### `assets/badge-year-landlord.png`  (256x256, transparent)
+
+```
+Medal badge - a medal with a calendar and a key. Single object, flat vector icon, consistent 2 px outline, rounded corners, transparent background, square canvas with 10 percent margin, centered. Retro-modern 1980s coastal-city real-estate look: warm sunset gradient (coral #FF6B6B, hot pink #FF2E93, teal #2EC4B6, deep purple #2B1B4A, sand #F6E7C8, warm white #FFF8EE), soft neon glow, clean flat vector shapes with subtle grain, thick friendly outlines, high contrast, readable at small size. No text, no letters, no logos, no watermarks, no real brands, no faces.
+```
