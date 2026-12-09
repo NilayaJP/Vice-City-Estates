@@ -17,6 +17,7 @@ mod native_game;
 mod natives;
 mod probe;
 mod run2;
+mod run4;
 mod scan;
 mod win;
 
@@ -154,18 +155,26 @@ fn run() {
     ));
 
     let handlers = find_commands(&mut log, &image, &cfg.natives);
+    let (funcs, globals) = if cfg.run3 || cfg.run4 {
+        resolve(&mut log, &image, &cfg)
+    } else {
+        Default::default()
+    };
     let purse = if cfg.run3 {
-        build_purse(&mut log, &image, &cfg)
+        build_purse(&mut log, &cfg, &funcs, &globals)
     } else {
         None
     };
+    let run4 = cfg
+        .run4
+        .then(|| build_run4(&mut log, &cfg, &funcs, &globals));
     let frequency = win::qpc_frequency();
     if !frame.patch {
         log.line("patch = off: nothing changed, probe ends");
         return;
     }
     probe::init(frequency, handler);
-    if cfg.run2 || purse.is_some() {
+    if cfg.run2 || purse.is_some() || run4.is_some() {
         if cfg.run2 {
             log.line(&format!(
                 "run2: F6 reads player and clock, F7 skips one hour, F8 requests an autosave ({} of {} commands found)",
@@ -173,17 +182,17 @@ fn run() {
                 run2::ALL_COMMANDS.len()
             ));
         }
-        let handlers = if cfg.run2 {
-            handlers
-        } else {
-            Default::default()
-        };
+        if run4.is_some() {
+            log.line("run4: NumPad 5 marks the position, 6 teleports back, 7 turns, 8 shows a notice, 9 clears it, 0 reads the vehicle, Decimal marks it as owned");
+        }
         if purse.is_some() {
             log.line("run3: NumPad 1 reads the cash, 2 takes one dollar, 3 gives one dollar");
         }
         native_game::start(
             native_game::NativeGame::new(handlers),
             purse.map(|p| Box::new(p) as Box<dyn money::Purse + Send>),
+            cfg.run2,
+            run4,
         );
     }
     let jump = scan::jump_absolute(probe::frame_hook as *const () as usize as u64);
@@ -233,14 +242,12 @@ fn rip_target(function: usize, disp_at: usize, next: usize) -> Option<usize> {
     usize::try_from((function + next) as i64 + i64::from(disp)).ok()
 }
 
-/// Everything the cash experiments need; `None` (with the reason logged) if any piece is missing.
-fn build_purse(
-    log: &mut Log,
-    image: &win::Image,
-    cfg: &config::Config,
-) -> Option<inventory::GamePurse> {
+type Named = std::collections::HashMap<String, usize>;
+
+/// The configured functions and the globals read through them.
+fn resolve(log: &mut Log, image: &win::Image, cfg: &config::Config) -> (Named, Named) {
     let funcs = find_functions(log, image, &cfg.funcs);
-    let mut globals = std::collections::HashMap::new();
+    let mut globals = Named::new();
     for (name, func, disp, next) in &cfg.globals {
         match funcs.get(func).and_then(|f| rip_target(*f, *disp, *next)) {
             Some(at) => {
@@ -253,6 +260,63 @@ fn build_purse(
             None => log.line(&format!("globals: {name} cannot be read from {func}")),
         }
     }
+    (funcs, globals)
+}
+
+/// What run 4 uses besides script commands; every missing piece is only reported.
+fn build_run4(
+    log: &mut Log,
+    cfg: &config::Config,
+    funcs: &Named,
+    globals: &Named,
+) -> native_game::Run4 {
+    let engine = native_game::RealEngine {
+        handle_to_entity: funcs.get("SCRIPT_HANDLE_TO_ENTITY").copied(),
+        show_text: funcs.get("UI_SHOW_TEXT").copied(),
+        show_text_timed: funcs.get("UI_SHOW_TEXT_TIMED").copied(),
+        queue_cell: globals.get("UI_QUEUE").copied(),
+    };
+    let layout = run4::EntityLayout {
+        archetype: cfg.layout.get("ENTITY_ARCHETYPE").copied().unwrap_or(0),
+        model_hash: cfg.layout.get("ARCH_MODEL_HASH").copied().unwrap_or(0),
+        model_type: cfg.layout.get("ARCH_MODEL_TYPE").copied().unwrap_or(0),
+    };
+    let missing: Vec<&str> = run4::ALL_COMMANDS
+        .iter()
+        .copied()
+        .filter(|c| !cfg.natives.iter().any(|(n, _)| n == c))
+        .collect();
+    if !missing.is_empty() {
+        log.line(&format!("run4: not in [natives]: {}", missing.join(", ")));
+    }
+    log.line(&format!(
+        "run4: entity lookup {}, notice {}, model layout {}",
+        if run4::Engine::can_read_entities(&engine) {
+            "ready"
+        } else {
+            "missing"
+        },
+        if run4::Engine::can_show_text(&engine) {
+            "ready"
+        } else {
+            "missing"
+        },
+        if layout.archetype != 0 && layout.model_hash != 0 {
+            "set"
+        } else {
+            "missing"
+        }
+    ));
+    native_game::Run4 { engine, layout }
+}
+
+/// Everything the cash experiments need; `None` (with the reason logged) if any piece is missing.
+fn build_purse(
+    log: &mut Log,
+    cfg: &config::Config,
+    funcs: &Named,
+    globals: &Named,
+) -> Option<inventory::GamePurse> {
     let missing = |what: &str, name: &str| {
         let m = format!("run3: {what} {name} is missing: no cash experiments");
         Err::<usize, String>(m)

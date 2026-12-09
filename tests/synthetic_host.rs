@@ -276,3 +276,31 @@ fn finds_functions_by_their_bytes_and_globals_through_them() {
     assert_eq!(counter(base), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn run4_reports_what_it_has_and_what_is_missing_and_keeps_the_frame_running() {
+    let base = fake_image(0xABCD_0006);
+    let finder = "84 C9 75 08 48 8B 05 ?? ?? ?? ?? C3";
+    let ini = format!(
+        "[natives]\nPLAYER_PED_ID = {COMMAND_ID:X}\n[funcs]\nSCRIPT_HANDLE_TO_ENTITY = {finder}\nUI_SHOW_TEXT = {finder}\n\
+         [globals]\nUI_QUEUE = SCRIPT_HANDLE_TO_ENTITY, 7, B\n[layout]\nENTITY_ARCHETYPE = 20\n[run4]\nenabled = on\n"
+    );
+    let dir = setup_with("run4", base, 0xABCD_0006, "on", &ini);
+    load(&dir);
+    let log = wait_for(&dir, "run4: entity");
+    assert!(
+        log.contains("run4: not in [natives]: GET_PLAYER_VEHICLE"),
+        "{log}"
+    );
+    assert!(
+        log.contains("run4: entity lookup ready, notice ready, model layout missing"),
+        "{log}"
+    );
+    let log = wait_for(&dir, "patched");
+    assert!(log.contains("run4: NumPad 5 marks the position"), "{log}");
+    assert!(log.contains("patched"), "{log}");
+    for _ in 0..2 {
+        assert_eq!(call_stub(base), 1);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

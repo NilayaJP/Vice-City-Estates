@@ -145,6 +145,18 @@ impl Args {
         self.push(&h.0)
     }
 
+    pub fn f32(&mut self, v: f32) -> &mut Self {
+        self.push(&[u64::from(v.to_bits())])
+    }
+
+    /// Three floats packed into two cells.
+    pub fn vec3(&mut self, v: [f32; 3]) -> &mut Self {
+        self.push(&[
+            u64::from(v[0].to_bits()) | u64::from(v[1].to_bits()) << 32,
+            u64::from(v[2].to_bits()),
+        ])
+    }
+
     /// A pointer to a buffer the command writes to (it must stay valid during the call).
     pub fn ptr<T>(&mut self, p: *mut T) -> &mut Self {
         self.push(&[p as usize as u64])

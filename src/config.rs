@@ -31,6 +31,8 @@
 //! CASH_ITEM = 12345678
 //! [run3]
 //! enabled = on                   # NumPad 1 read money, 2 take $1, 3 give $1 (see money.rs)
+//! [run4]
+//! enabled = on                   # NumPad 5-9, 0 and Decimal: teleport, notices, vehicle (see run4.rs)
 //! ```
 
 use std::collections::HashMap;
@@ -62,6 +64,8 @@ pub struct Config {
     pub run2: bool,
     /// `[run3] enabled`: the money experiments.
     pub run3: bool,
+    /// `[run4] enabled`: the teleport, notice and vehicle experiments.
+    pub run4: bool,
     /// `[funcs]`: name -> first bytes of a game function.
     pub funcs: Vec<(String, Pattern)>,
     /// `[globals]`: name, function name, offset of the disp32, offset of the next instruction.
@@ -118,14 +122,14 @@ pub fn parse(text: &str) -> Config {
             }
             continue;
         }
-        if section == "run2" || section == "run3" {
+        if section == "run2" || section == "run3" || section == "run4" {
             match key.as_str() {
                 "enabled" => {
                     let on = matches!(value.to_ascii_lowercase().as_str(), "on" | "true" | "1");
-                    if section == "run2" {
-                        cfg.run2 = on;
-                    } else {
-                        cfg.run3 = on;
+                    match section.as_str() {
+                        "run2" => cfg.run2 = on,
+                        "run3" => cfg.run3 = on,
+                        _ => cfg.run4 = on,
                     }
                 }
                 _ => cfg.notes.push(format!("line {}: unknown key {key}", n + 1)),
@@ -278,6 +282,7 @@ mod tests {
         assert_eq!(c.layout.get("ENTITY_ID"), Some(&0x10));
         assert_eq!(c.ids.get("CASH"), Some(&0x1234_5678));
         assert!(c.run3);
+        assert!(parse("[run4]\nenabled = on\n").run4 && !c.run4);
         assert_eq!(c.notes.len(), 1, "{:?}", c.notes);
     }
 

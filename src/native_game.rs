@@ -8,15 +8,18 @@ use std::time::Instant;
 use crate::money::{MoneyAction, MoneyPlan, Purse};
 use crate::natives::{invoke, Args, Results};
 use crate::run2::{Action, Game, Plan};
+use crate::run4::{self, Engine};
 
 #[derive(Clone, Copy)]
 enum Press {
     Run2(Action),
     Money(MoneyAction),
+    Run4(run4::Action),
 }
 
-/// Virtual-key codes: F6, F7, F8 (script commands) and NumPad 1, 2, 3 (cash).
-const KEYS: [(i32, Press); 7] = [
+/// Virtual-key codes: F6, F7, F8 and NumPad 4 (script commands), NumPad 1, 2, 3 (cash), NumPad 5-9,
+/// 0 and Decimal (teleport, notices, vehicle).
+const KEYS: [(i32, Press); 14] = [
     (0x75, Press::Run2(Action::Read)),
     (0x76, Press::Run2(Action::SkipHour)),
     (0x77, Press::Run2(Action::Save)),
@@ -24,6 +27,13 @@ const KEYS: [(i32, Press); 7] = [
     (0x62, Press::Money(MoneyAction::Take)),
     (0x63, Press::Money(MoneyAction::Give)),
     (0x64, Press::Run2(Action::Interiors)),
+    (0x65, Press::Run4(run4::Action::Mark)),
+    (0x66, Press::Run4(run4::Action::Back)),
+    (0x67, Press::Run4(run4::Action::Heading)),
+    (0x68, Press::Run4(run4::Action::Notice)),
+    (0x69, Press::Run4(run4::Action::NoticeClear)),
+    (0x60, Press::Run4(run4::Action::VehicleInfo)),
+    (0x6E, Press::Run4(run4::Action::OwnVehicle)),
 ];
 
 pub struct NativeGame {
@@ -49,9 +59,91 @@ impl Game for NativeGame {
     }
 }
 
+/// The game's own functions run 4 uses directly (all optional: what is missing is reported).
+#[derive(Default)]
+pub struct RealEngine {
+    /// `fn(*const [u64; 2]) -> *mut u8`: script handle to entity.
+    pub handle_to_entity: Option<usize>,
+    /// `fn(queue, utf8)`: plain text with a duration the game picks.
+    pub show_text: Option<usize>,
+    /// `fn(queue, ms: f32, utf8)`.
+    pub show_text_timed: Option<usize>,
+    /// Address of the cell holding the message queue pointer.
+    pub queue_cell: Option<usize>,
+}
+
+impl RealEngine {
+    fn queue(&self) -> Option<usize> {
+        let q = crate::win::read::<usize>(self.queue_cell?)?;
+        (q != 0).then_some(q)
+    }
+}
+
+impl Engine for RealEngine {
+    fn entity(&mut self, h: crate::natives::Handle) -> usize {
+        let Some(f) = self.handle_to_entity else {
+            return 0;
+        };
+        let handle = h.0;
+        // SAFETY: `f` is the game's handle lookup, found by its bytes; it takes a pointer to the
+        // 16-byte handle and returns the entity or null.
+        let f: unsafe extern "system" fn(*const [u64; 2]) -> usize =
+            unsafe { std::mem::transmute(f) };
+        unsafe { f(&handle) }
+    }
+
+    fn read_u64(&self, addr: usize) -> Option<u64> {
+        crate::win::read::<u64>(addr)
+    }
+
+    fn read_u8(&self, addr: usize) -> Option<u8> {
+        crate::win::read::<u8>(addr)
+    }
+
+    fn show_text(&mut self, text: &str, ms: f32) -> bool {
+        let Some(queue) = self.queue() else {
+            return false;
+        };
+        let Ok(c) = std::ffi::CString::new(text) else {
+            return false;
+        };
+        if let Some(f) = self.show_text {
+            // SAFETY: the game's `ShowText(queue, utf8)`; the text is copied by the game.
+            let f: unsafe extern "system" fn(usize, *const std::ffi::c_char) =
+                unsafe { std::mem::transmute(f) };
+            unsafe { f(queue, c.as_ptr()) };
+            return true;
+        }
+        if let Some(f) = self.show_text_timed {
+            // SAFETY: the game's `ShowTextTimed(queue, ms, utf8)`; the text is copied by the game.
+            let f: unsafe extern "system" fn(usize, f32, *const std::ffi::c_char) =
+                unsafe { std::mem::transmute(f) };
+            unsafe { f(queue, ms, c.as_ptr()) };
+            return true;
+        }
+        false
+    }
+
+    fn can_show_text(&self) -> bool {
+        self.queue_cell.is_some() && (self.show_text.is_some() || self.show_text_timed.is_some())
+    }
+
+    fn can_read_entities(&self) -> bool {
+        self.handle_to_entity.is_some()
+    }
+}
+
+/// Everything run 4 needs besides the script commands.
+pub struct Run4 {
+    pub engine: RealEngine,
+    pub layout: run4::EntityLayout,
+}
+
 struct Active {
     game: NativeGame,
     plan: Plan,
+    run2: bool,
+    run4: Option<(run4::Plan, Run4)>,
     purse: Option<Box<dyn Purse + Send>>,
     money: MoneyPlan,
     held: [bool; KEYS.len()],
@@ -61,12 +153,20 @@ struct Active {
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Turns the experiments on; `purse` enables the cash keys.
-pub fn start(game: NativeGame, purse: Option<Box<dyn Purse + Send>>) {
+/// Turns the experiments on; `purse` enables the cash keys, `run4` the teleport, notice and
+/// vehicle keys, `run2` the clock, save and interior keys.
+pub fn start(
+    game: NativeGame,
+    purse: Option<Box<dyn Purse + Send>>,
+    run2: bool,
+    run4: Option<Run4>,
+) {
     if let Ok(mut active) = ACTIVE.lock() {
         *active = Some(Active {
             game,
             plan: Plan::new(),
+            run2,
+            run4: run4.map(|r| (run4::Plan::new(), r)),
             purse,
             money: MoneyPlan::new(),
             held: [false; KEYS.len()],
@@ -101,13 +201,28 @@ pub fn on_frame() {
         }
         active.held[i] = down;
     }
-    let (action, money) = match press {
-        Some(Press::Run2(a)) => (Some(a), None),
-        Some(Press::Money(m)) => (None, Some(m)),
-        None => (None, None),
+    let (action, money, action4) = match press {
+        Some(Press::Run2(a)) if active.run2 => (Some(a), None, None),
+        Some(Press::Money(m)) => (None, Some(m), None),
+        Some(Press::Run4(a)) => (None, None, Some(a)),
+        _ => (None, None, None),
     };
     let mut out = Vec::new();
-    active.plan.step(&mut active.game, action, now, &mut out);
+    if active.run2 {
+        active.plan.step(&mut active.game, action, now, &mut out);
+    }
+    match &mut active.run4 {
+        Some((plan, setup)) => plan.step(
+            &mut active.game,
+            &mut setup.engine,
+            &setup.layout,
+            action4,
+            now,
+            &mut out,
+        ),
+        None if action4.is_some() => out.push("RUN4 not enabled".into()),
+        None => {}
+    }
     match &mut active.purse {
         Some(purse) => active.money.step(purse.as_mut(), money, now, &mut out),
         None if money.is_some() => {
