@@ -4,3 +4,5 @@ out/
 *.private.*
 .vs/
 docs/Designdokument-de.md
+target/
+Cargo.lock.tmp
