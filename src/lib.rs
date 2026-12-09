@@ -35,6 +35,8 @@ mod run2;
 mod run4;
 mod scan;
 mod scripts;
+#[allow(dead_code)] // reads only; its keys are set in native_game
+mod ui_probe;
 mod win;
 
 use std::ffi::c_void;
@@ -186,7 +188,13 @@ fn run() {
         .then(|| build_run4(&mut log, &cfg, &funcs, &globals));
     let run5 = if cfg.run5 {
         match scripts::Layout::from_map(&cfg.layout, image.base) {
-            Ok(l) => Some((l, folder.clone())),
+            Ok(l) => {
+                let ui = ui_probe::UiLayout::from_map(&cfg.layout, image.base).ok();
+                if ui.is_none() {
+                    log.line("run5: no [layout] UI_* entries: NumPad 6 does nothing");
+                }
+                Some((l, folder.clone(), ui))
+            }
             Err(e) => {
                 log.line(&format!("run5: {e}: no script snapshots"));
                 None
@@ -216,7 +224,7 @@ fn run() {
             log.line("run4: NumPad 4 reads the vehicle (the other run4 keys are off the key map)");
         }
         if run5.is_some() {
-            log.line("run5: NumPad 1 lists the script threads, 2 takes a snapshot of their data into a file, 3 logs the save block directories, 5 writes a numbered marker (read-only)");
+            log.line("run5: NumPad 1 lists the script threads, 2 takes a snapshot of their data into a file, 3 logs the save block directories, 5 writes a numbered marker, 6 logs the UI state (read-only)");
         }
         if purse.is_some() {
             log.line("run3: loaded, its keys are off the key map");

@@ -264,6 +264,8 @@ pub enum Action {
     Threads,
     Snapshot,
     Directories,
+    /// A snapshot of the user-interface state (see `ui_probe`).
+    Ui,
     /// A numbered marker line in the log, to tell later which step of the session a log line or
     /// a snapshot belongs to.
     Note,
@@ -274,6 +276,8 @@ pub struct Plan {
     dir: PathBuf,
     next: u32,
     notes: u32,
+    ui: Option<crate::ui_probe::UiLayout>,
+    ui_last: Option<std::collections::BTreeSet<u32>>,
 }
 
 impl Plan {
@@ -282,7 +286,15 @@ impl Plan {
             dir,
             next: 1,
             notes: 1,
+            ui: None,
+            ui_last: None,
         }
+    }
+
+    /// Adds the user-interface snapshot.
+    pub fn with_ui(mut self, ui: Option<crate::ui_probe::UiLayout>) -> Plan {
+        self.ui = ui;
+        self
     }
 
     pub fn step(
@@ -311,6 +323,10 @@ impl Plan {
             },
             Some(Action::Snapshot) => self.take(mem, l, out),
             Some(Action::Directories) => out.extend(directories(mem, l)),
+            Some(Action::Ui) => match &self.ui {
+                Some(l) => crate::ui_probe::snapshot(mem, l, &mut self.ui_last, out),
+                None => out.push("UI snapshot: the [layout] entries for it are missing".into()),
+            },
             Some(Action::Note) => {
                 out.push(format!(
                     "NOTE {}: snapshots so far {}",
