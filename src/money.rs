@@ -65,7 +65,13 @@ impl MoneyPlan {
     }
 
     /// One frame: runs `action` if there is one and the re-reads that are due.
-    pub fn step(&mut self, purse: &mut dyn Purse, action: Option<MoneyAction>, now: u64, out: &mut Vec<String>) {
+    pub fn step(
+        &mut self,
+        purse: &mut dyn Purse,
+        action: Option<MoneyAction>,
+        now: u64,
+        out: &mut Vec<String>,
+    ) {
         match action {
             Some(MoneyAction::Read) => read(purse, out),
             Some(MoneyAction::Take) => self.change(purse, true, now, out),
@@ -93,13 +99,17 @@ impl MoneyPlan {
     fn change(&mut self, purse: &mut dyn Purse, take: bool, now: u64, out: &mut Vec<String>) {
         let label = if take { "take" } else { "give" };
         if !self.checks.is_empty() {
-            out.push(format!("MONEY {label} ignored: the last change is still being checked"));
+            out.push(format!(
+                "MONEY {label} ignored: the last change is still being checked"
+            ));
             return;
         }
         let before = match purse.read() {
             Ok(s) => s.total,
             Err(e) => {
-                out.push(format!("MONEY {label} not done: cannot read the purse ({e})"));
+                out.push(format!(
+                    "MONEY {label} not done: cannot read the purse ({e})"
+                ));
                 return;
             }
         };
@@ -107,10 +117,16 @@ impl MoneyPlan {
             out.push(format!("MONEY take not done: the purse holds {before}"));
             return;
         }
-        let result = if take { purse.take(AMOUNT) } else { purse.give(AMOUNT) };
+        let result = if take {
+            purse.take(AMOUNT)
+        } else {
+            purse.give(AMOUNT)
+        };
         match result {
             Ok(true) => {
-                out.push(format!("MONEY {label} ${AMOUNT} accepted (total before {before})"));
+                out.push(format!(
+                    "MONEY {label} ${AMOUNT} accepted (total before {before})"
+                ));
                 for ms in RECHECKS_MS {
                     self.checks.push(Check {
                         due: now + ms,
@@ -119,7 +135,9 @@ impl MoneyPlan {
                     });
                 }
             }
-            Ok(false) => out.push(format!("MONEY {label} refused by the game (total {before})")),
+            Ok(false) => out.push(format!(
+                "MONEY {label} refused by the game (total {before})"
+            )),
             Err(e) => out.push(format!("MONEY {label} failed: {e}")),
         }
     }
@@ -129,7 +147,11 @@ fn read(purse: &mut dyn Purse, out: &mut Vec<String>) {
     match purse.read() {
         Ok(s) => {
             let counts: Vec<i64> = s.stacks.iter().map(|k| k.count).collect();
-            out.push(format!("MONEY total {} in {} stack(s) {counts:?}", s.total, s.stacks.len()));
+            out.push(format!(
+                "MONEY total {} in {} stack(s) {counts:?}",
+                s.total,
+                s.stacks.len()
+            ));
             for (i, stack) in s.stacks.iter().enumerate() {
                 let hex: Vec<String> = stack.head.iter().map(|b| format!("{b:02X}")).collect();
                 out.push(format!("MONEY stack {i} header {}", hex.join(" ")));
@@ -174,8 +196,14 @@ mod tests {
             Ok(Snapshot {
                 total: self.total,
                 stacks: vec![
-                    Stack { count: self.total - 7, head: vec![0xAB, 0x01] },
-                    Stack { count: 7, head: vec![0xCD, 0x02] },
+                    Stack {
+                        count: self.total - 7,
+                        head: vec![0xAB, 0x01],
+                    },
+                    Stack {
+                        count: 7,
+                        head: vec![0xCD, 0x02],
+                    },
                 ],
             })
         }
@@ -189,7 +217,12 @@ mod tests {
         }
     }
 
-    fn run(plan: &mut MoneyPlan, purse: &mut Fake, action: Option<MoneyAction>, now: u64) -> Vec<String> {
+    fn run(
+        plan: &mut MoneyPlan,
+        purse: &mut Fake,
+        action: Option<MoneyAction>,
+        now: u64,
+    ) -> Vec<String> {
         let mut out = Vec::new();
         plan.step(purse, action, now, &mut out);
         out
@@ -199,21 +232,39 @@ mod tests {
     fn read_shows_the_total_the_stacks_and_their_headers() {
         let (mut plan, mut purse) = (MoneyPlan::new(), Fake::new(500));
         let out = run(&mut plan, &mut purse, Some(MoneyAction::Read), 0);
-        assert!(out[0].contains("total 500 in 2 stack(s) [493, 7]"), "{out:?}");
-        assert!(out[1].contains("stack 0 header AB 01") && out[2].contains("stack 1 header CD 02"), "{out:?}");
+        assert!(
+            out[0].contains("total 500 in 2 stack(s) [493, 7]"),
+            "{out:?}"
+        );
+        assert!(
+            out[1].contains("stack 0 header AB 01") && out[2].contains("stack 1 header CD 02"),
+            "{out:?}"
+        );
     }
 
     #[test]
     fn taking_a_dollar_is_checked_after_one_and_three_seconds() {
         let (mut plan, mut purse) = (MoneyPlan::new(), Fake::new(500));
         let out = run(&mut plan, &mut purse, Some(MoneyAction::Take), 100);
-        assert!(out[0].contains("take $1 accepted (total before 500)"), "{out:?}");
+        assert!(
+            out[0].contains("take $1 accepted (total before 500)"),
+            "{out:?}"
+        );
         assert!(run(&mut plan, &mut purse, None, 600).is_empty());
         let out = run(&mut plan, &mut purse, None, 1100);
-        assert!(out[0].contains("after take: total 499 (was 500, change -1)"), "{out:?}");
+        assert!(
+            out[0].contains("after take: total 499 (was 500, change -1)"),
+            "{out:?}"
+        );
         let out = run(&mut plan, &mut purse, None, 3100);
-        assert!(out[0].contains("total 499") && out[0].contains("change -1"), "{out:?}");
-        assert!(run(&mut plan, &mut purse, None, 9000).is_empty(), "only twice");
+        assert!(
+            out[0].contains("total 499") && out[0].contains("change -1"),
+            "{out:?}"
+        );
+        assert!(
+            run(&mut plan, &mut purse, None, 9000).is_empty(),
+            "only twice"
+        );
     }
 
     #[test]
@@ -221,7 +272,10 @@ mod tests {
         let (mut plan, mut purse) = (MoneyPlan::new(), Fake::new(499));
         run(&mut plan, &mut purse, Some(MoneyAction::Give), 0);
         let out = run(&mut plan, &mut purse, None, 1000);
-        assert!(out[0].contains("total 500") && out[0].contains("change +1"), "{out:?}");
+        assert!(
+            out[0].contains("total 500") && out[0].contains("change +1"),
+            "{out:?}"
+        );
     }
 
     #[test]
@@ -233,7 +287,11 @@ mod tests {
         run(&mut plan, &mut purse, Some(MoneyAction::Take), 0);
         let out = run(&mut plan, &mut purse, Some(MoneyAction::Take), 10);
         assert!(out[0].contains("ignored"), "{out:?}");
-        assert_eq!(purse.pending + purse.total, 9, "only one dollar was ever taken");
+        assert_eq!(
+            purse.pending + purse.total,
+            9,
+            "only one dollar was ever taken"
+        );
     }
 
     #[test]
@@ -241,9 +299,13 @@ mod tests {
         let (mut plan, mut purse) = (MoneyPlan::new(), Fake::new(10));
         purse.refuse = true;
         assert!(run(&mut plan, &mut purse, Some(MoneyAction::Give), 0)[0].contains("refused"));
-        assert!(run(&mut plan, &mut purse, None, 5000).is_empty(), "no re-read after a refusal");
+        assert!(
+            run(&mut plan, &mut purse, None, 5000).is_empty(),
+            "no re-read after a refusal"
+        );
         purse.broken = true;
         assert!(run(&mut plan, &mut purse, Some(MoneyAction::Read), 0)[0].contains("cannot read"));
-        assert!(run(&mut plan, &mut purse, Some(MoneyAction::Take), 0)[0].contains("cannot read the purse"));
+        assert!(run(&mut plan, &mut purse, Some(MoneyAction::Take), 0)[0]
+            .contains("cannot read the purse"));
     }
 }

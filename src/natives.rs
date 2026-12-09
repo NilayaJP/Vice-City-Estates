@@ -21,7 +21,9 @@ pub const DECODE_WINDOW: usize = 192;
 /// `code` starts at the function. `None` if it is not a handler.
 pub fn decode_handler(code: &[u8]) -> Option<u64> {
     let head = &code[..code.len().min(64 + 4)];
-    let i = head.windows(4).position(|w| w == [0x83, 0x79, 0x10, 0x00])?;
+    let i = head
+        .windows(4)
+        .position(|w| w == [0x83, 0x79, 0x10, 0x00])?;
     let j = i + 4;
     // `js` follows the compare, possibly after one 3-byte `mov`.
     for k in [j, j + 3] {
@@ -245,7 +247,10 @@ mod tests {
         assert_eq!(decode_handler(&c), Some(7));
         // not a handler: no count check, or a branch that is not a js
         assert_eq!(decode_handler(&[0x48, 0x83, 0xEC, 0x28, 0xC3]), None);
-        assert_eq!(decode_handler(&[0x83, 0x79, 0x10, 0x00, 0x74, 0x02, 0x90, 0x90]), None);
+        assert_eq!(
+            decode_handler(&[0x83, 0x79, 0x10, 0x00, 0x74, 0x02, 0x90, 0x90]),
+            None
+        );
         // truncated code never panics
         assert_eq!(decode_handler(&[0x83, 0x79, 0x10, 0x00, 0x78]), None);
         assert_eq!(decode_handler(&[]), None);
@@ -281,7 +286,11 @@ mod tests {
         let r = unsafe { invoke(add_handler as *const () as usize, &args, 2) };
         assert_eq!(r.0[0], 42);
         assert_eq!(r.0[1], 2);
-        assert_eq!(args.cells(), &[40, 2], "the caller's cells stay as they were");
+        assert_eq!(
+            args.cells(),
+            &[40, 2],
+            "the caller's cells stay as they were"
+        );
     }
 
     #[test]
@@ -289,7 +298,16 @@ mod tests {
         let mut args = Args::new();
         args.handle(Handle([5, 6])).bool(false);
         assert_eq!(args.cells(), &[5, 6, 0]);
-        let r = Results([1.5f32.to_bits() as u64 | (2.5f32.to_bits() as u64) << 32, 3.5f32.to_bits() as u64, 0, 0, 0, 0, 0, 0]);
+        let r = Results([
+            1.5f32.to_bits() as u64 | (2.5f32.to_bits() as u64) << 32,
+            3.5f32.to_bits() as u64,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]);
         assert_eq!(r.vec3(), [1.5, 2.5, 3.5]);
         assert_eq!(r.handle(), Handle([r.0[0], r.0[1]]));
     }

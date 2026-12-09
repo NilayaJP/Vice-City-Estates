@@ -105,7 +105,9 @@ pub fn on_frame() {
     active.plan.step(&mut active.game, action, now, &mut out);
     match &mut active.purse {
         Some(purse) => active.money.step(purse.as_mut(), money, now, &mut out),
-        None if money.is_some() => out.push("MONEY not available: the cash layer was not set up".into()),
+        None if money.is_some() => {
+            out.push("MONEY not available: the cash layer was not set up".into())
+        }
         None => {}
     }
     if !out.is_empty() {

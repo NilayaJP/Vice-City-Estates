@@ -10,6 +10,7 @@
 //! experiments on F6, F7 and F8 (`run2.rs`).
 
 mod config;
+mod core;
 mod inventory;
 mod money;
 mod native_game;
@@ -172,7 +173,11 @@ fn run() {
                 run2::ALL_COMMANDS.len()
             ));
         }
-        let handlers = if cfg.run2 { handlers } else { Default::default() };
+        let handlers = if cfg.run2 {
+            handlers
+        } else {
+            Default::default()
+        };
         if purse.is_some() {
             log.line("run3: NumPad 1 reads the cash, 2 takes one dollar, 3 gives one dollar");
         }
@@ -229,13 +234,20 @@ fn rip_target(function: usize, disp_at: usize, next: usize) -> Option<usize> {
 }
 
 /// Everything the cash experiments need; `None` (with the reason logged) if any piece is missing.
-fn build_purse(log: &mut Log, image: &win::Image, cfg: &config::Config) -> Option<inventory::GamePurse> {
+fn build_purse(
+    log: &mut Log,
+    image: &win::Image,
+    cfg: &config::Config,
+) -> Option<inventory::GamePurse> {
     let funcs = find_functions(log, image, &cfg.funcs);
     let mut globals = std::collections::HashMap::new();
     for (name, func, disp, next) in &cfg.globals {
         match funcs.get(func).and_then(|f| rip_target(*f, *disp, *next)) {
             Some(at) => {
-                log.line(&format!("globals: {name} at rva {:#x}", at.wrapping_sub(image.base)));
+                log.line(&format!(
+                    "globals: {name} at rva {:#x}",
+                    at.wrapping_sub(image.base)
+                ));
                 globals.insert(name.clone(), at);
             }
             None => log.line(&format!("globals: {name} cannot be read from {func}")),
@@ -246,8 +258,18 @@ fn build_purse(log: &mut Log, image: &win::Image, cfg: &config::Config) -> Optio
         Err::<usize, String>(m)
     };
     let result = (|| {
-        let f = |n: &str| funcs.get(n).copied().map_or_else(|| missing("function", n), Ok);
-        let g = |n: &str| globals.get(n).copied().map_or_else(|| missing("global", n), Ok);
+        let f = |n: &str| {
+            funcs
+                .get(n)
+                .copied()
+                .map_or_else(|| missing("function", n), Ok)
+        };
+        let g = |n: &str| {
+            globals
+                .get(n)
+                .copied()
+                .map_or_else(|| missing("global", n), Ok)
+        };
         let id = |n: &str| {
             cfg.ids
                 .get(n)
@@ -288,11 +310,11 @@ fn find_commands(
     }
     let started = Instant::now();
     let starts = image.function_starts();
-    let index = natives::Index::build(
-        starts
-            .iter()
-            .filter_map(|&at| image.code_at(at, natives::DECODE_WINDOW).map(|code| (at, code))),
-    );
+    let index = natives::Index::build(starts.iter().filter_map(|&at| {
+        image
+            .code_at(at, natives::DECODE_WINDOW)
+            .map(|code| (at, code))
+    }));
     log.line(&format!(
         "natives: {} functions in the exception table, {} script command ids read in {} ms",
         index.functions,

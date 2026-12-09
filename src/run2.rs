@@ -67,7 +67,13 @@ impl Plan {
 
     /// One frame: runs `action` if there is one and the follow-ups that are due. `now` is in
     /// milliseconds; lines for the log are appended to `out`.
-    pub fn step(&mut self, game: &mut dyn Game, action: Option<Action>, now: u64, out: &mut Vec<String>) {
+    pub fn step(
+        &mut self,
+        game: &mut dyn Game,
+        action: Option<Action>,
+        now: u64,
+        out: &mut Vec<String>,
+    ) {
         match action {
             Some(Action::Read) => read(game, out),
             Some(Action::SkipHour) => skip_hour(game, now, &mut self.recheck, out),
@@ -89,7 +95,10 @@ impl Plan {
                 save.next_poll = now + SAVE_POLL_MS;
                 match game.call(AUTOSAVE_BUSY, &Args::new(), 1).map(|r| r.bool()) {
                     Some(true) if now - save.started > SAVE_TIMEOUT_MS => {
-                        out.push(format!("SAVE still busy after {} ms: giving up", now - save.started));
+                        out.push(format!(
+                            "SAVE still busy after {} ms: giving up",
+                            now - save.started
+                        ));
                         self.save = None;
                     }
                     Some(true) => {}
@@ -145,17 +154,24 @@ fn skip_hour(game: &mut dyn Game, now: u64, recheck: &mut Option<u64>, out: &mut
     let mut args = Args::new();
     args.u32(1).u32(0).u32(0);
     if game.call(CLOCK_ADD, &args, 0).is_none() {
-        out.push(format!("SKIP not possible: {CLOCK_ADD} is not available (clock {before})"));
+        out.push(format!(
+            "SKIP not possible: {CLOCK_ADD} is not available (clock {before})"
+        ));
         return;
     }
-    out.push(format!("SKIP clock {before} -> {} right after the call", clock(game)));
+    out.push(format!(
+        "SKIP clock {before} -> {} right after the call",
+        clock(game)
+    ));
     *recheck = Some(now + RECHECK_MS);
 }
 
 fn start_save(game: &mut dyn Game, now: u64, out: &mut Vec<String>) -> Option<Save> {
     let busy = game.call(AUTOSAVE_BUSY, &Args::new(), 1).map(|r| r.bool());
     if busy != Some(false) {
-        out.push(format!("SAVE not started: state before the call is {busy:?}"));
+        out.push(format!(
+            "SAVE not started: state before the call is {busy:?}"
+        ));
         return None;
     }
     match game.call(AUTOSAVE, &Args::new(), 1).map(|r| r.bool()) {
@@ -243,32 +259,65 @@ mod tests {
 
     #[test]
     fn read_reports_player_position_and_clock() {
-        let (mut plan, mut game) = (Plan::new(), Fake { minutes: 13 * 60 + 5, ..Fake::default() });
+        let (mut plan, mut game) = (
+            Plan::new(),
+            Fake {
+                minutes: 13 * 60 + 5,
+                ..Fake::default()
+            },
+        );
         let out = run(&mut plan, &mut game, Some(Action::Read), 0);
         assert_eq!(out.len(), 1);
-        assert!(out[0].contains("(10.0, 20.0, 30.0)") && out[0].contains("13:05"), "{out:?}");
-        assert!(!game.calls.contains(&CLOCK_ADD.to_string()), "reading changes nothing");
+        assert!(
+            out[0].contains("(10.0, 20.0, 30.0)") && out[0].contains("13:05"),
+            "{out:?}"
+        );
+        assert!(
+            !game.calls.contains(&CLOCK_ADD.to_string()),
+            "reading changes nothing"
+        );
     }
 
     #[test]
     fn a_missing_command_is_reported_not_fatal() {
-        let (mut plan, mut game) = (Plan::new(), Fake { missing: vec![PLAYER_PED, CLOCK_MINUTES], ..Fake::default() });
+        let (mut plan, mut game) = (
+            Plan::new(),
+            Fake {
+                missing: vec![PLAYER_PED, CLOCK_MINUTES],
+                ..Fake::default()
+            },
+        );
         let out = run(&mut plan, &mut game, Some(Action::Read), 0);
-        assert!(out[0].contains("not available") && out[0].contains("unavailable"), "{out:?}");
-        let mut game = Fake { missing: vec![CLOCK_ADD], ..Fake::default() };
+        assert!(
+            out[0].contains("not available") && out[0].contains("unavailable"),
+            "{out:?}"
+        );
+        let mut game = Fake {
+            missing: vec![CLOCK_ADD],
+            ..Fake::default()
+        };
         let out = run(&mut plan, &mut game, Some(Action::SkipHour), 0);
         assert!(out[0].contains("not possible"), "{out:?}");
     }
 
     #[test]
     fn skipping_an_hour_is_read_back_now_and_two_seconds_later() {
-        let (mut plan, mut game) = (Plan::new(), Fake { minutes: 8 * 60, ..Fake::default() });
+        let (mut plan, mut game) = (
+            Plan::new(),
+            Fake {
+                minutes: 8 * 60,
+                ..Fake::default()
+            },
+        );
         let out = run(&mut plan, &mut game, Some(Action::SkipHour), 1000);
         assert!(out[0].contains("08:00 -> 09:00"), "{out:?}");
         assert!(run(&mut plan, &mut game, None, 2500).is_empty());
         let out = run(&mut plan, &mut game, None, 3000);
         assert!(out[0].contains("09:00 two seconds later"), "{out:?}");
-        assert!(run(&mut plan, &mut game, None, 9000).is_empty(), "only once");
+        assert!(
+            run(&mut plan, &mut game, None, 9000).is_empty(),
+            "only once"
+        );
     }
 
     #[test]
@@ -289,7 +338,13 @@ mod tests {
 
     #[test]
     fn a_save_that_never_ends_is_given_up_on() {
-        let (mut plan, mut game) = (Plan::new(), Fake { never_finish: true, ..Fake::default() });
+        let (mut plan, mut game) = (
+            Plan::new(),
+            Fake {
+                never_finish: true,
+                ..Fake::default()
+            },
+        );
         run(&mut plan, &mut game, Some(Action::Save), 0);
         let mut last = Vec::new();
         for t in (100..=31_000).step_by(100) {
@@ -303,12 +358,21 @@ mod tests {
 
     #[test]
     fn a_refused_save_or_a_busy_state_does_not_start_polling() {
-        let (mut plan, mut game) = (Plan::new(), Fake { refuse_save: true, ..Fake::default() });
+        let (mut plan, mut game) = (
+            Plan::new(),
+            Fake {
+                refuse_save: true,
+                ..Fake::default()
+            },
+        );
         assert!(run(&mut plan, &mut game, Some(Action::Save), 0)[0].contains("refused"));
         let polls_before = game.calls.len();
         assert!(run(&mut plan, &mut game, None, 500).is_empty());
         assert_eq!(game.calls.len(), polls_before, "no polling after a refusal");
-        let mut game = Fake { missing: vec![AUTOSAVE_BUSY], ..Fake::default() };
+        let mut game = Fake {
+            missing: vec![AUTOSAVE_BUSY],
+            ..Fake::default()
+        };
         assert!(run(&mut plan, &mut game, Some(Action::Save), 0)[0].contains("not started"));
     }
 }

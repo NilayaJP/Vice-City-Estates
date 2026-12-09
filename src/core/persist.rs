@@ -1,0 +1,400 @@
+//! The mod's own save file, kept next to the game's save so the original is never touched.
+//!
+//! A small text file with a version number and a checksum. Saving writes a new file next to the
+//! old one and swaps it in, keeping the previous version as `.bak`; loading falls back to the
+//! backup, and a file that cannot be read is moved aside, never overwritten. A file from a newer
+//! version of the mod is left alone entirely.
+
+use std::path::{Path, PathBuf};
+
+use super::economy::Loan;
+use super::fnv64;
+use super::market::Market;
+use super::state::{MonthSummary, Owned, State};
+
+pub const VERSION: u32 = 1;
+const HEADER: &str = "vce-state";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LoadError {
+    Empty,
+    BadHeader,
+    Newer(u32),
+    BadChecksum,
+    Bad { line: usize, why: &'static str },
+}
+
+/// The state as text, ending with its checksum.
+pub fn to_text(state: &State) -> String {
+    let mut out = format!("{HEADER} {VERSION}\nseed {}\n", state.seed);
+    match state.last_month {
+        Some(m) => out.push_str(&format!("last_month {m}\n")),
+        None => out.push_str("last_month none\n"),
+    }
+    for (district, value) in state.market.entries() {
+        out.push_str(&format!("market {district} {value}\n"));
+    }
+    for o in &state.owned {
+        let upgrades = if o.upgrades.is_empty() {
+            "-".to_string()
+        } else {
+            o.upgrades.join(",")
+        };
+        let loan = o.loan.map_or("-".to_string(), |l| {
+            format!("{},{},{},{}", l.left, l.rate_bp, l.payment, l.months_left)
+        });
+        out.push_str(&format!(
+            "owned {} {} {} {} {} {} {} {upgrades} {loan}\n",
+            o.id,
+            o.bought_month,
+            o.bought_price,
+            o.condition,
+            u8::from(o.insured),
+            o.arrears,
+            o.rent
+        ));
+    }
+    for h in &state.history {
+        out.push_str(&format!("history {} {} {}\n", h.month, h.income, h.expense));
+    }
+    let sum = fnv64(out.as_bytes());
+    out.push_str(&format!("checksum {sum:016x}\n"));
+    out
+}
+
+pub fn from_text(text: &str) -> Result<State, LoadError> {
+    let text = text.replace("\r\n", "\n");
+    if text.trim().is_empty() {
+        return Err(LoadError::Empty);
+    }
+    let (body, check) = text
+        .trim_end()
+        .rsplit_once('\n')
+        .ok_or(LoadError::BadHeader)?;
+    let mut lines = body.lines();
+    let version = lines
+        .next()
+        .and_then(|l| l.strip_prefix(HEADER))
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .ok_or(LoadError::BadHeader)?;
+    if version > VERSION {
+        return Err(LoadError::Newer(version));
+    }
+    let want = check
+        .strip_prefix("checksum ")
+        .and_then(|c| u64::from_str_radix(c.trim(), 16).ok())
+        .ok_or(LoadError::BadChecksum)?;
+    if fnv64(format!("{body}\n").as_bytes()) != want {
+        return Err(LoadError::BadChecksum);
+    }
+    let mut state = State {
+        seed: 0,
+        last_month: None,
+        market: Market::default(),
+        owned: Vec::new(),
+        history: Vec::new(),
+    };
+    let mut have_seed = false;
+    for (n, line) in lines.enumerate() {
+        let line_no = n + 2;
+        let bad = |why| LoadError::Bad { line: line_no, why };
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let num = |s: &str| s.parse::<i64>().map_err(|_| bad("not a number"));
+        match f.as_slice() {
+            ["seed", v] => {
+                state.seed = v.parse().map_err(|_| bad("bad seed"))?;
+                have_seed = true;
+            }
+            ["last_month", "none"] => state.last_month = None,
+            ["last_month", v] => state.last_month = Some(num(v)?),
+            ["market", d, v] => state.market.set(d, num(v)? as i32),
+            ["owned", id, month, price, cond, insured, arrears, rent, upgrades, loan] => {
+                let loan = if *loan == "-" {
+                    None
+                } else {
+                    let p: Vec<&str> = loan.split(',').collect();
+                    match p.as_slice() {
+                        [left, rate, pay, months] => Some(Loan {
+                            left: num(left)?,
+                            rate_bp: num(rate)?,
+                            payment: num(pay)?,
+                            months_left: u32::try_from(num(months)?)
+                                .map_err(|_| bad("bad months"))?,
+                        }),
+                        _ => return Err(bad("bad loan")),
+                    }
+                };
+                state.owned.push(Owned {
+                    id: (*id).to_string(),
+                    bought_month: num(month)?,
+                    bought_price: num(price)?,
+                    condition: u32::try_from(num(cond)?)
+                        .map_err(|_| bad("bad condition"))?
+                        .min(1000),
+                    upgrades: if *upgrades == "-" {
+                        Vec::new()
+                    } else {
+                        upgrades.split(',').map(str::to_string).collect()
+                    },
+                    insured: *insured == "1",
+                    loan,
+                    arrears: u32::try_from(num(arrears)?).map_err(|_| bad("bad arrears"))?,
+                    rent: num(rent)?,
+                });
+            }
+            ["history", month, income, expense] => state.history.push(MonthSummary {
+                month: num(month)?,
+                income: num(income)?,
+                expense: num(expense)?,
+            }),
+            _ => return Err(bad("unknown line")),
+        }
+    }
+    if !have_seed {
+        return Err(LoadError::Bad {
+            line: 2,
+            why: "no seed",
+        });
+    }
+    Ok(state)
+}
+
+fn side_file(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Writes the state: a new file first, then swapped in; the old one stays as `.bak`.
+pub fn save(path: &Path, state: &State) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = side_file(path, ".tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(to_text(state).as_bytes())?;
+        f.sync_all()?;
+    }
+    if path.exists() {
+        let bak = side_file(path, ".bak");
+        let _ = std::fs::remove_file(&bak);
+        std::fs::rename(path, &bak)?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Loaded {
+    /// No file yet: start a new game of the mod.
+    Fresh,
+    Ok(State),
+    /// The main file was bad; the backup was used.
+    FromBackup(State, LoadError),
+    /// Neither file could be read; the bad one was moved aside and the mod starts fresh.
+    Reset {
+        moved_to: PathBuf,
+        why: LoadError,
+    },
+    /// A newer version of the mod wrote the file: do not touch it, and do not save over it.
+    TooNew(u32),
+}
+
+pub fn load(path: &Path) -> Loaded {
+    let read = |p: &Path| std::fs::read_to_string(p).ok();
+    let Some(text) = read(path) else {
+        // no main file: maybe a crash between the two renames of a save
+        return match read(&side_file(path, ".bak")).map(|t| from_text(&t)) {
+            Some(Ok(state)) => Loaded::FromBackup(state, LoadError::Empty),
+            _ => Loaded::Fresh,
+        };
+    };
+    match from_text(&text) {
+        Ok(state) => Loaded::Ok(state),
+        Err(LoadError::Newer(v)) => Loaded::TooNew(v),
+        Err(why) => {
+            if let Some(Ok(state)) = read(&side_file(path, ".bak")).map(|t| from_text(&t)) {
+                return Loaded::FromBackup(state, why);
+            }
+            let mut n = 0;
+            let moved_to = loop {
+                let candidate = side_file(path, &format!(".corrupt{n}"));
+                if !candidate.exists() {
+                    break candidate;
+                }
+                n += 1;
+            };
+            let _ = std::fs::rename(path, &moved_to);
+            Loaded::Reset { moved_to, why }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::calendar::GameDate;
+    use crate::core::catalog;
+    use crate::core::options::Options;
+    use crate::core::state::Payment;
+
+    fn sample() -> State {
+        let (c, _) = catalog::parse(catalog::SAMPLE);
+        let o = Options::default();
+        let mut s = State::new(0xDEAD_BEEF, &c);
+        s.advance(&c, &o, GameDate::new(2026, 3, 1).unwrap());
+        let p = s
+            .prepare_buy(
+                &c,
+                &o,
+                "bungalow_03",
+                0,
+                Payment::Financed {
+                    down: 250_000,
+                    months: 120,
+                },
+                i64::MAX,
+            )
+            .unwrap();
+        s.commit_buy(p, 24_314);
+        let w = s
+            .prepare_upgrade(&c, "bungalow_03", "alarm_pro", i64::MAX)
+            .unwrap();
+        s.commit_work(&w);
+        let p = s
+            .prepare_buy(&c, &o, "loft_01", 0, Payment::Cash, i64::MAX)
+            .unwrap();
+        s.commit_buy(p, 24_314);
+        for b in s.advance(&c, &o, GameDate::new(2026, 5, 1).unwrap()) {
+            s.settle(&b, true);
+        }
+        s
+    }
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("estates-persist-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_state_survives_a_round_trip() {
+        let s = sample();
+        let text = to_text(&s);
+        assert!(
+            text.starts_with("vce-state 1\n")
+                && text.lines().last().unwrap().starts_with("checksum ")
+        );
+        assert_eq!(from_text(&text).unwrap(), s);
+        assert_eq!(
+            from_text(&text.replace('\n', "\r\n")).unwrap(),
+            s,
+            "line endings do not matter"
+        );
+        assert!(
+            s.owned.iter().any(|o| o.loan.is_some())
+                && s.owned.iter().any(|o| !o.upgrades.is_empty())
+        );
+    }
+
+    #[test]
+    fn damaged_files_are_recognised() {
+        let text = to_text(&sample());
+        assert_eq!(from_text(""), Err(LoadError::Empty));
+        assert_eq!(from_text("hello\nchecksum 00\n"), Err(LoadError::BadHeader));
+        assert_eq!(
+            from_text(&text.replace("seed ", "seed 1")),
+            Err(LoadError::BadChecksum)
+        );
+        assert_eq!(
+            from_text(&text.replace("vce-state 1", "vce-state 2")),
+            Err(LoadError::Newer(2))
+        );
+        let cut = &text[..text.len() / 2];
+        assert!(matches!(
+            from_text(cut),
+            Err(LoadError::BadChecksum | LoadError::BadHeader)
+        ));
+        // a line the checksum covers but the reader does not know
+        let body = "vce-state 1\nseed 1\nwat 1\n";
+        let with_sum = format!("{body}checksum {:016x}\n", fnv64(body.as_bytes()));
+        assert_eq!(
+            from_text(&with_sum),
+            Err(LoadError::Bad {
+                line: 3,
+                why: "unknown line"
+            })
+        );
+        let no_seed = "vce-state 1\nlast_month none\n";
+        let with_sum = format!("{no_seed}checksum {:016x}\n", fnv64(no_seed.as_bytes()));
+        assert_eq!(
+            from_text(&with_sum),
+            Err(LoadError::Bad {
+                line: 2,
+                why: "no seed"
+            })
+        );
+    }
+
+    #[test]
+    fn saving_keeps_the_previous_file_as_backup() {
+        let d = dir("save");
+        let path = d.join("estates-state.txt");
+        assert_eq!(load(&path), Loaded::Fresh);
+        let mut s = sample();
+        save(&path, &s).unwrap();
+        assert_eq!(load(&path), Loaded::Ok(s.clone()));
+        let first = s.clone();
+        s.seed = 7;
+        save(&path, &s).unwrap();
+        assert_eq!(load(&path), Loaded::Ok(s));
+        assert_eq!(
+            from_text(&std::fs::read_to_string(side_file(&path, ".bak")).unwrap()).unwrap(),
+            first
+        );
+        assert!(!side_file(&path, ".tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_bad_main_file_falls_back_to_the_backup_or_is_moved_aside() {
+        let d = dir("bad");
+        let path = d.join("estates-state.txt");
+        let (a, mut b) = (sample(), sample());
+        b.seed = 11;
+        save(&path, &a).unwrap();
+        save(&path, &b).unwrap();
+        std::fs::write(&path, "garbage").unwrap();
+        match load(&path) {
+            Loaded::FromBackup(s, _) => assert_eq!(s, a),
+            other => panic!("{other:?}"),
+        }
+        // main file gone (a crash between the two renames): the backup is used
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(load(&path), Loaded::FromBackup(..)));
+        // both bad: moved aside, never deleted
+        std::fs::write(&path, "garbage").unwrap();
+        std::fs::write(side_file(&path, ".bak"), "more garbage").unwrap();
+        match load(&path) {
+            Loaded::Reset { moved_to, .. } => {
+                assert!(moved_to.exists() && !path.exists());
+                assert_eq!(std::fs::read_to_string(moved_to).unwrap(), "garbage");
+            }
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_from_a_newer_mod_is_left_alone() {
+        let d = dir("new");
+        let path = d.join("estates-state.txt");
+        let text = to_text(&sample()).replace("vce-state 1", "vce-state 9");
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(load(&path), Loaded::TooNew(9));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "untouched");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

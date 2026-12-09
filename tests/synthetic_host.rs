@@ -78,7 +78,10 @@ fn fake_image(timestamp: u32) -> *mut u8 {
         put(COMMAND, &command);
         // finder: test cl,cl; jnz +8; mov rax,[rip+COUNTER]; ret
         put(FINDER, &[0x84, 0xC9, 0x75, 0x08, 0x48, 0x8B, 0x05]);
-        put(FINDER + 7, &((COUNTER as i32) - (FINDER as i32 + 11)).to_le_bytes());
+        put(
+            FINDER + 7,
+            &((COUNTER as i32) - (FINDER as i32 + 11)).to_le_bytes(),
+        );
         put(FINDER + 11, &[0xC3]);
         // exception table (data directory 3): the command, and the update stub as noise
         for (i, begin) in [COMMAND, STUB, HANDLER].iter().enumerate() {
@@ -94,7 +97,13 @@ fn setup(name: &str, base: *mut u8, config_timestamp: u32, patch: &str) -> PathB
     setup_with(name, base, config_timestamp, patch, "")
 }
 
-fn setup_with(name: &str, base: *mut u8, config_timestamp: u32, patch: &str, extra: &str) -> PathBuf {
+fn setup_with(
+    name: &str,
+    base: *mut u8,
+    config_timestamp: u32,
+    patch: &str,
+    extra: &str,
+) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("estates-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -212,10 +221,16 @@ fn finds_script_commands_by_their_id_and_keeps_the_frame_running() {
     let dir = setup_with("natives", base, 0xABCD_0004, "on", &ini);
     load(&dir);
     let log = wait_for(&dir, "run2:");
-    assert!(log.contains("3 functions in the exception table, 1 script command ids"), "{log}");
+    assert!(
+        log.contains("3 functions in the exception table, 1 script command ids"),
+        "{log}"
+    );
     assert!(log.contains("PLAYER_PED_ID at rva 0x5000"), "{log}");
     assert!(log.contains("GET_CLOCK_HOURS not found"), "{log}");
-    assert!(log.contains("run2: F6") && log.contains("(1 of 7 commands found)"), "{log}");
+    assert!(
+        log.contains("run2: F6") && log.contains("(1 of 7 commands found)"),
+        "{log}"
+    );
     // the frame hook runs the experiments' per-frame step (no key is down) and the original
     for _ in 0..3 {
         assert_eq!(call_stub(base), 1);
@@ -233,13 +248,28 @@ fn finds_functions_by_their_bytes_and_globals_through_them() {
     load(&dir);
     let log = wait_for(&dir, "run3: ");
     assert!(log.contains("funcs: FINDER at rva 0x7000"), "{log}");
-    assert!(log.contains("funcs: TWICE matches more than once: not used"), "{log}");
+    assert!(
+        log.contains("funcs: TWICE matches more than once: not used"),
+        "{log}"
+    );
     assert!(log.contains("funcs: NOPE not found"), "{log}");
-    assert!(log.contains("globals: PED at rva 0x4000"), "the global is the counter: {log}");
-    assert!(log.contains("globals: LOST cannot be read from NOPE"), "{log}");
-    assert!(log.contains("run3: global LOCAL_PLAYER_PED is missing: no cash experiments"), "{log}");
+    assert!(
+        log.contains("globals: PED at rva 0x4000"),
+        "the global is the counter: {log}"
+    );
+    assert!(
+        log.contains("globals: LOST cannot be read from NOPE"),
+        "{log}"
+    );
+    assert!(
+        log.contains("run3: global LOCAL_PLAYER_PED is missing: no cash experiments"),
+        "{log}"
+    );
     let log = wait_for(&dir, "patched");
-    assert!(log.contains("patched"), "the probe still runs without the cash layer: {log}");
+    assert!(
+        log.contains("patched"),
+        "the probe still runs without the cash layer: {log}"
+    );
     for _ in 0..2 {
         assert_eq!(call_stub(base), 1);
     }

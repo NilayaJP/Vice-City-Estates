@@ -176,7 +176,9 @@ pub fn parse(text: &str) -> Config {
                     Some(v) => {
                         cfg.ids.insert(name, v);
                     }
-                    None => cfg.notes.push(format!("line {}: not a 32-bit hex id", n + 1)),
+                    None => cfg
+                        .notes
+                        .push(format!("line {}: not a 32-bit hex id", n + 1)),
                 }
                 continue;
             }
@@ -251,8 +253,12 @@ mod tests {
 
     #[test]
     fn reads_natives_and_run2() {
-        let c = parse("[natives]\nplayer_ped_id = 1122334455667788\nBAD = zz\n[run2]\nenabled = on\n");
-        assert_eq!(c.natives, vec![("PLAYER_PED_ID".to_string(), 0x1122_3344_5566_7788)]);
+        let c =
+            parse("[natives]\nplayer_ped_id = 1122334455667788\nBAD = zz\n[run2]\nenabled = on\n");
+        assert_eq!(
+            c.natives,
+            vec![("PLAYER_PED_ID".to_string(), 0x1122_3344_5566_7788)]
+        );
         assert!(c.run2);
         assert_eq!(c.notes.len(), 1, "{:?}", c.notes);
         assert!(!parse("[run2]\nenabled = off\n").run2);
@@ -265,7 +271,10 @@ mod tests {
         );
         assert_eq!(c.funcs.len(), 1);
         assert_eq!(c.funcs[0].0, "GET");
-        assert_eq!(c.globals, vec![("PED".to_string(), "FIND_PED".to_string(), 7, 0xB)]);
+        assert_eq!(
+            c.globals,
+            vec![("PED".to_string(), "FIND_PED".to_string(), 7, 0xB)]
+        );
         assert_eq!(c.layout.get("ENTITY_ID"), Some(&0x10));
         assert_eq!(c.ids.get("CASH"), Some(&0x1234_5678));
         assert!(c.run3);
