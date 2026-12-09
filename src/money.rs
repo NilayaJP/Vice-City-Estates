@@ -53,6 +53,9 @@ pub enum MoneyAction {
     /// One dollar out of / back into the largest cash stack (the bank), by writing its count.
     BankTake,
     BankGive,
+    /// Gives one dollar back to the first stack that holds exactly one dollar less than a full
+    /// bank stack (the leftover of an interrupted test).
+    BankRepair,
 }
 
 /// The experiments never move more than this.
@@ -70,6 +73,7 @@ struct Check {
 
 /// A bank stack counts as such from this many dollars (the real ones hold 1,500,000).
 const BANK_MIN: i64 = 1_000_000;
+const BANK_FULL: i64 = 1_500_000;
 
 #[derive(Default)]
 pub struct MoneyPlan {
@@ -97,6 +101,20 @@ impl MoneyPlan {
             Some(MoneyAction::Give) => self.change(purse, false, now, out),
             Some(MoneyAction::BankTake) => self.bank(purse, true, now, out),
             Some(MoneyAction::BankGive) => self.bank(purse, false, now, out),
+            Some(MoneyAction::BankRepair) => {
+                if self.bank_owed.is_none() {
+                    if let Ok(s) = purse.read_counts() {
+                        if let Some(i) = s.stacks.iter().position(|k| k.count == BANK_FULL - 1) {
+                            self.bank_owed = Some((i, i64::from(AMOUNT)));
+                            self.bank(purse, false, now, out);
+                            return;
+                        }
+                    }
+                    out.push(format!("BANK repair: no stack holds {}", BANK_FULL - 1));
+                } else {
+                    out.push("BANK repair ignored: a dollar is still owed, use NumPad -".into());
+                }
+            }
             None => {}
         }
         let (due, later): (Vec<Check>, Vec<Check>) = std::mem::take(&mut self.checks)
@@ -467,6 +485,17 @@ mod tests {
         let (mut plan, mut purse) = (MoneyPlan::new(), bank_purse());
         let out = run(&mut plan, &mut purse, Some(MoneyAction::BankGive), 0);
         assert!(out[0].contains("nothing was taken"), "{out:?}");
+        assert_eq!(purse.bank, vec![1_500_000, 1_500_000, 1_000_000]);
+    }
+
+    #[test]
+    fn repair_gives_back_the_dollar_an_interrupted_test_left_missing() {
+        let (mut plan, mut purse) = (MoneyPlan::new(), bank_purse());
+        let out = run(&mut plan, &mut purse, Some(MoneyAction::BankRepair), 0);
+        assert!(out[0].contains("no stack holds 1499999"), "{out:?}");
+        purse.bank[1] = 1_499_999;
+        let out = run(&mut plan, &mut purse, Some(MoneyAction::BankRepair), 10);
+        assert!(out[0].contains("stack 3 1499999 -> 1500000"), "{out:?}");
         assert_eq!(purse.bank, vec![1_500_000, 1_500_000, 1_000_000]);
     }
 
