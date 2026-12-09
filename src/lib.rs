@@ -12,11 +12,14 @@
 mod config;
 mod core;
 mod inventory;
+#[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
 mod money;
 mod native_game;
 mod natives;
 mod probe;
+#[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
 mod run2;
+#[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
 mod run4;
 mod scan;
 mod scripts;
@@ -189,7 +192,7 @@ fn run() {
     if cfg.run2 || purse.is_some() || run4.is_some() || run5.is_some() {
         if cfg.run2 {
             log.line(&format!(
-                "run2: F6 reads player and clock, F7 skips one hour, F8 requests an autosave ({} of {} commands found)",
+                "run2: loaded, its keys are off the key map ({} of {} commands found)",
                 run2::ALL_COMMANDS
                     .iter()
                     .filter(|c| handlers.contains_key(**c))
@@ -198,13 +201,13 @@ fn run() {
             ));
         }
         if run4.is_some() {
-            log.line("run4: NumPad 5 marks the position, 6 teleports back, 7 turns, 8 shows a notice, 9 clears it, 0 reads the vehicle");
+            log.line("run4: NumPad 4 reads the vehicle (the other run4 keys are off the key map)");
         }
         if run5.is_some() {
-            log.line("run5: hold NumPad Decimal and press 1 to list the script threads, 2 to take a snapshot of their data into a file, 3 to log the save block directories (read-only)");
+            log.line("run5: NumPad 1 lists the script threads, 2 takes a snapshot of their data into a file, 3 logs the save block directories, 5 writes a numbered marker (read-only)");
         }
         if purse.is_some() {
-            log.line("run3: NumPad 1 reads the cash, 2 takes one dollar, 3 gives one dollar");
+            log.line("run3: loaded, its keys are off the key map");
         }
         native_game::start(
             native_game::NativeGame::new(handlers),

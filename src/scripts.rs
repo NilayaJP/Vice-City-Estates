@@ -2,13 +2,13 @@
 //!
 //! The scripts keep their state (including whatever lists the player's vehicles) in a data block
 //! of their own, and the save writer keeps a directory of the blocks it saves. Nothing here
-//! writes to the game. Three keys (hold NumPad Decimal and press NumPad 1, 2 or 3):
+//! writes to the game. Keys (NumPad):
 //!
-//! * **Decimal + 1** lists the running script threads (id, name hash, program hash, data size).
-//! * **Decimal + 2** copies the data block of every running thread into a numbered file next to the
+//! * **1** lists the running script threads (id, name hash, program hash, data size).
+//! * **2** copies the data block of every running thread into a numbered file next to the
 //!   probe log (`estates-snap-NN.bin`) and logs what was taken. Two snapshots taken before and
 //!   after something happens in the game are compared offline.
-//! * **Decimal + 3** logs the save writer's block directories (name hash, offset, length of every
+//! * **3** logs the save writer's block directories (name hash, offset, length of every
 //!   saved block), which tells which thread's data is saved.
 //!
 //! All structure offsets come from the private settings file (`[layout]`). The logic reads memory
@@ -264,17 +264,25 @@ pub enum Action {
     Threads,
     Snapshot,
     Directories,
+    /// A numbered marker line in the log, to tell later which step of the session a log line or
+    /// a snapshot belongs to.
+    Note,
 }
 
 /// The experiment: where the snapshot files go and how many were taken.
 pub struct Plan {
     dir: PathBuf,
     next: u32,
+    notes: u32,
 }
 
 impl Plan {
     pub fn new(dir: PathBuf) -> Plan {
-        Plan { dir, next: 1 }
+        Plan {
+            dir,
+            next: 1,
+            notes: 1,
+        }
     }
 
     pub fn step(
@@ -303,6 +311,14 @@ impl Plan {
             },
             Some(Action::Snapshot) => self.take(mem, l, out),
             Some(Action::Directories) => out.extend(directories(mem, l)),
+            Some(Action::Note) => {
+                out.push(format!(
+                    "NOTE {}: snapshots so far {}",
+                    self.notes,
+                    self.next - 1
+                ));
+                self.notes += 1;
+            }
             None => {}
         }
     }
@@ -482,6 +498,21 @@ mod tests {
         plan.step(&m, &layout(), Some(Action::Threads), &mut out);
         assert!(out[0].contains("2 running thread(s) with data, 24 bytes"));
         assert!(out[2].contains("slot 2 id 12"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn notes_are_numbered_and_say_how_many_snapshots_exist() {
+        let dir = std::env::temp_dir().join(format!("estates-scripts-note-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut plan = Plan::new(dir.clone());
+        let m = world();
+        let mut out = Vec::new();
+        plan.step(&m, &layout(), Some(Action::Note), &mut out);
+        plan.step(&m, &layout(), Some(Action::Snapshot), &mut out);
+        plan.step(&m, &layout(), Some(Action::Note), &mut out);
+        assert_eq!(out[0], "NOTE 1: snapshots so far 0");
+        assert_eq!(out[2], "NOTE 2: snapshots so far 1");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -228,7 +228,7 @@ fn finds_script_commands_by_their_id_and_keeps_the_frame_running() {
     assert!(log.contains("PLAYER_PED_ID at rva 0x5000"), "{log}");
     assert!(log.contains("GET_CLOCK_HOURS not found"), "{log}");
     assert!(
-        log.contains("run2: F6") && log.contains("(1 of 8 commands found)"),
+        log.contains("run2: loaded") && log.contains("(1 of 8 commands found)"),
         "{log}"
     );
     // the frame hook runs the experiments' per-frame step (no key is down) and the original
@@ -301,7 +301,7 @@ fn run4_reports_what_it_has_and_what_is_missing_and_keeps_the_frame_running() {
         "{log}"
     );
     let log = wait_for(&dir, "patched");
-    assert!(log.contains("run4: NumPad 5 marks the position"), "{log}");
+    assert!(log.contains("run4: NumPad 4 reads the vehicle"), "{log}");
     assert!(log.contains("patched"), "{log}");
     for _ in 0..2 {
         assert_eq!(call_stub(base), 1);

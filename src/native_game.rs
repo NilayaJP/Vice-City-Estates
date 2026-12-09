@@ -12,6 +12,7 @@ use crate::run4::{self, Engine};
 use crate::scripts;
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)] // the earlier experiments are off the key map
 enum Press {
     Run2(Action),
     Money(MoneyAction),
@@ -19,34 +20,15 @@ enum Press {
     Run5(scripts::Action),
 }
 
-/// The key that switches the NumPad keys to their second layer while it is held (NumPad Decimal).
-const LAYER_KEY: i32 = 0x6E;
-
-/// Virtual-key codes with the layer they belong to (`false` plain, `true` while Decimal is held).
-/// Plain: F6, F7, F8 and NumPad 4 (script commands), NumPad 1, 2, 3 (cash), NumPad 5-9 and 0
-/// (teleport, notices, vehicle), NumPad + and - (one bank dollar out and back), * (repair) and
-/// / (refresh the displays). Layer: Decimal + 1, 2, 3 (read-only look at the script data).
-const KEYS: [(i32, bool, Press); 20] = [
-    (0x75, false, Press::Run2(Action::Read)),
-    (0x76, false, Press::Run2(Action::SkipHour)),
-    (0x77, false, Press::Run2(Action::Save)),
-    (0x61, false, Press::Money(MoneyAction::Read)),
-    (0x62, false, Press::Money(MoneyAction::Take)),
-    (0x63, false, Press::Money(MoneyAction::Give)),
-    (0x64, false, Press::Run2(Action::Interiors)),
-    (0x65, false, Press::Run4(run4::Action::Mark)),
-    (0x66, false, Press::Run4(run4::Action::Back)),
-    (0x67, false, Press::Run4(run4::Action::Heading)),
-    (0x68, false, Press::Run4(run4::Action::Notice)),
-    (0x69, false, Press::Run4(run4::Action::NoticeClear)),
-    (0x60, false, Press::Run4(run4::Action::VehicleInfo)),
-    (0x6B, false, Press::Money(MoneyAction::BankTake)),
-    (0x6D, false, Press::Money(MoneyAction::BankGive)),
-    (0x6A, false, Press::Money(MoneyAction::BankRepair)),
-    (0x6F, false, Press::Money(MoneyAction::BankRefresh)),
-    (0x61, true, Press::Run5(scripts::Action::Threads)),
-    (0x62, true, Press::Run5(scripts::Action::Snapshot)),
-    (0x63, true, Press::Run5(scripts::Action::Directories)),
+/// Virtual-key codes: only NumPad 1-5 are used in this session (the script data look and the
+/// vehicle read). The keys of the earlier experiments (clock, cash, bank, teleport, notices,
+/// interiors) are off the key map; their code stays for the tests and later reuse.
+const KEYS: [(i32, Press); 5] = [
+    (0x61, Press::Run5(scripts::Action::Threads)),
+    (0x62, Press::Run5(scripts::Action::Snapshot)),
+    (0x63, Press::Run5(scripts::Action::Directories)),
+    (0x64, Press::Run4(run4::Action::VehicleInfo)),
+    (0x65, Press::Run5(scripts::Action::Note)),
 ];
 
 pub struct NativeGame {
@@ -214,11 +196,7 @@ pub fn on_frame() {
     };
     let now = active.start.elapsed().as_millis() as u64;
     let mut press = None;
-    let layer = crate::win::key_down(LAYER_KEY);
-    for (i, (vk, on_layer, what)) in KEYS.iter().enumerate() {
-        if *on_layer != layer {
-            continue;
-        }
+    for (i, (vk, what)) in KEYS.iter().enumerate() {
         if crate::win::key_down(*vk) {
             let fresh = active.last_down[i].map_or(true, |t| now.saturating_sub(t) > DEBOUNCE_MS);
             if fresh && press.is_none() {
