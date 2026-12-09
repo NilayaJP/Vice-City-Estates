@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/banner.jpeg" alt="Vice City Estates: property and real estate mod" width="100%"></p>
+
 # Vice City Estates
 
 A real-estate mod for the single-player game: buy, move into, furnish, upgrade, rent out and sell properties, each with a gameplay use (save, skip time, garage, storage, fast travel, rest, visitors).
