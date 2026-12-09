@@ -192,6 +192,28 @@ pub fn readable(addr: usize, len: usize) -> bool {
     true
 }
 
+/// Writes a `T` into game memory if (and only if) the whole range is committed, readable and
+/// writable data (never code, never guard pages).
+pub fn write<T: Copy>(addr: usize, value: T) -> bool {
+    const WRITABLE: u32 = 0x04 | 0x08;
+    let len = std::mem::size_of::<T>();
+    if addr < 0x1_0000 || !readable(addr, len) {
+        return false;
+    }
+    let mut at = addr;
+    while at < addr + len {
+        match query(at) {
+            Some(r) if r.protect & WRITABLE != 0 && r.region_size > 0 => {
+                at = r.base + r.region_size;
+            }
+            _ => return false,
+        }
+    }
+    // SAFETY: the range was just checked to be committed, readable and writable data.
+    unsafe { (addr as *mut T).write_unaligned(value) };
+    true
+}
+
 impl Image {
     /// The start address of every function the exception table lists.
     pub fn function_starts(&self) -> Vec<usize> {

@@ -117,6 +117,11 @@ impl GamePurse {
 
     /// Every stack of the cash item, read with checked pointers.
     fn stacks(&self, inv: usize) -> Result<Vec<Stack>, String> {
+        Ok(self.stack_items(inv)?.into_iter().map(|(_, s)| s).collect())
+    }
+
+    /// Every stack of the cash item with the address of its item structure.
+    fn stack_items(&self, inv: usize) -> Result<Vec<(usize, Stack)>, String> {
         let l = &self.layout;
         let container = read::<usize>(inv + l.container)
             .filter(|p| *p != 0)
@@ -147,10 +152,13 @@ impl GamePurse {
                     .filter_map(|i| read::<u64>(item + i * 8))
                     .flat_map(u64::to_le_bytes)
                     .collect();
-                out.push(Stack {
-                    count: read::<i64>(item + l.item_count).unwrap_or(-1),
-                    head,
-                });
+                out.push((
+                    item,
+                    Stack {
+                        count: read::<i64>(item + l.item_count).unwrap_or(-1),
+                        head,
+                    },
+                ));
             }
         }
         Ok(out)
@@ -199,6 +207,26 @@ impl Purse for GamePurse {
             );
         }
         Ok(txn != none)
+    }
+
+    fn adjust_stack(&mut self, index: usize, expect: i64, delta: i64) -> Result<i64, String> {
+        let inv = self.inventory()?;
+        let items = self.stack_items(inv)?;
+        let (item, stack) = items
+            .get(index)
+            .ok_or_else(|| format!("stack {index} does not exist"))?;
+        if stack.count != expect {
+            return Err(format!("stack {index} holds {}, not {expect}", stack.count));
+        }
+        let new = expect
+            .checked_add(delta)
+            .filter(|n| *n >= 0)
+            .ok_or("the new count would be negative")?;
+        let at = item + self.layout.item_count;
+        if !crate::win::write::<i64>(at, new) {
+            return Err("the stack count is not writable memory".into());
+        }
+        read::<i64>(at).ok_or_else(|| "the stack count cannot be read back".to_string())
     }
 
     fn take(&mut self, n: u32) -> Result<bool, String> {
