@@ -169,6 +169,12 @@ impl Dumper {
         if self.next == 0 {
             self.next = 1;
         }
+        while dir
+            .join(format!("estates-veh-{:02}.bin", self.next))
+            .exists()
+        {
+            self.next += 1;
+        }
         let n = self.next;
         match records(mem, l) {
             None => out.push("VEHICLES the record list is not readable".into()),
@@ -207,7 +213,20 @@ impl Dumper {
         let mut file = Vec::new();
         for block in VehLayout::REG_BLOCKS {
             match registry(mem, l, block) {
-                None => out.push(format!("REG block {block}: table not readable")),
+                None => {
+                    let t = l.reg_base + l.reg_stride * block;
+                    let raw = mem
+                        .bytes(t, l.reg_stride)
+                        .map_or("unreadable".to_owned(), |b| {
+                            b.iter()
+                                .map(|x| format!("{x:02X}"))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        });
+                    out.push(format!(
+                        "REG block {block}: table not readable, raw [{raw}]"
+                    ));
+                }
                 Some(entries) => {
                     out.push(format!("REG block {block}: {} entr(ies)", entries.len()));
                     for (key, val, head) in entries.iter().take(64) {

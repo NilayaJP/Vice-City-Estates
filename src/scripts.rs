@@ -371,6 +371,14 @@ impl Plan {
                 return;
             }
         };
+        // never overwrite an earlier run's file
+        while self
+            .dir
+            .join(format!("estates-snap-{:02}.bin", self.next))
+            .exists()
+        {
+            self.next += 1;
+        }
         let name = format!("estates-snap-{:02}.bin", self.next);
         let bytes: usize = blocks.iter().map(|(_, d)| d.len()).sum();
         match std::fs::write(self.dir.join(&name), encode(&blocks)) {
