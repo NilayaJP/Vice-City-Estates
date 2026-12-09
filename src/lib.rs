@@ -25,6 +25,8 @@ mod money;
 mod native_game;
 mod natives;
 #[allow(dead_code)] // not wired to the game yet: tested offline first
+mod overlay_menu;
+#[allow(dead_code)] // not wired to the game yet: tested offline first
 mod overlay_window;
 mod probe;
 #[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse

@@ -275,24 +275,24 @@ impl Gate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;
 
     #[derive(Default)]
-    struct Fake {
-        mem: HashMap<usize, u8>,
-        writes: usize,
+    pub(crate) struct Fake {
+        pub mem: HashMap<usize, u8>,
+        pub writes: usize,
     }
 
     impl Fake {
-        fn put(&mut self, addr: usize, bytes: &[u8]) {
+        pub fn put(&mut self, addr: usize, bytes: &[u8]) {
             for (i, b) in bytes.iter().enumerate() {
                 self.mem.insert(addr + i, *b);
             }
         }
-        fn byte(&self, addr: usize) -> u8 {
+        pub fn byte(&self, addr: usize) -> u8 {
             self.mem[&addr]
         }
     }
@@ -313,10 +313,10 @@ mod tests {
         }
     }
 
-    const PAD: usize = 0x10000;
-    const LIST: usize = 0x20000;
+    pub(crate) const PAD: usize = 0x10000;
+    pub(crate) const LIST: usize = 0x20000;
 
-    fn layout(count: u32) -> Layout {
+    pub(crate) fn layout(count: u32) -> Layout {
         Layout {
             pad: PAD,
             actions_off: 0x10,
@@ -329,7 +329,7 @@ mod tests {
     }
 
     /// Action `id` (index id+1) sits at LIST + 0x100 * (id + 1); its flags byte holds `flags[id]`.
-    fn world(flags: &[u8]) -> Fake {
+    pub(crate) fn world(flags: &[u8]) -> Fake {
         let mut m = Fake::default();
         m.put(PAD + 0x10, &(LIST as u64).to_le_bytes());
         m.put(PAD + 0x18, &[3]);
@@ -340,7 +340,7 @@ mod tests {
         m
     }
 
-    fn resolver(actions: usize, scheme: u8, index: u16, bscheme: u8) -> usize {
+    pub(crate) fn resolver(actions: usize, scheme: u8, index: u16, bscheme: u8) -> usize {
         if actions == LIST && scheme == 3 && bscheme == 1 {
             LIST + 0x100 * index as usize
         } else {
@@ -348,7 +348,7 @@ mod tests {
         }
     }
 
-    fn flag(id: usize) -> usize {
+    pub(crate) fn flag(id: usize) -> usize {
         LIST + 0x100 * (id + 1) + 0x8
     }
 
