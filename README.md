@@ -4,7 +4,7 @@
 
 A real-estate mod for the single-player game: buy, move into, furnish, upgrade, rent out and sell properties, each with a gameplay use (save, skip time, garage, storage, fast travel, rest, visitors).
 
-Status: **planning**. Nothing is implemented yet. The design is in [`docs/Designdokument-de.md`](docs/Designdokument-de.md) (German).
+Status: **planning**. Nothing is implemented yet. The design document is kept locally (German) and is not part of this repository.
 
 ## How it will run
 The mod is a DLL for the `mods\` folder of the larp port's mod loader (`larp_mod_init`), so other players can install it by copying one folder. It keeps its own save file next to the game save and never writes the original save. Removing the mod loses no data.
