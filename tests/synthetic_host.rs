@@ -23,6 +23,8 @@ const COMMAND: usize = 0x5000;
 const COMMAND_ID: u64 = 0x1122_3344_5566_7788;
 /// The fake exception table: one entry per function.
 const TABLE: usize = 0x6000;
+/// A fake function that reads a global through a rip-relative operand (COUNTER is the global).
+const FINDER: usize = 0x7000;
 
 fn dll_path() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
@@ -74,6 +76,10 @@ fn fake_image(timestamp: u32) -> *mut u8 {
         command.extend(COMMAND_ID.to_le_bytes());
         command.extend([0x48, 0x8B, 0x11, 0x48, 0x89, 0x02, 0xC3]);
         put(COMMAND, &command);
+        // finder: test cl,cl; jnz +8; mov rax,[rip+COUNTER]; ret
+        put(FINDER, &[0x84, 0xC9, 0x75, 0x08, 0x48, 0x8B, 0x05]);
+        put(FINDER + 7, &((COUNTER as i32) - (FINDER as i32 + 11)).to_le_bytes());
+        put(FINDER + 11, &[0xC3]);
         // exception table (data directory 3): the command, and the update stub as noise
         for (i, begin) in [COMMAND, STUB, HANDLER].iter().enumerate() {
             put(TABLE + i * 12, &(*begin as u32).to_le_bytes());
@@ -215,5 +221,28 @@ fn finds_script_commands_by_their_id_and_keeps_the_frame_running() {
         assert_eq!(call_stub(base), 1);
     }
     assert_eq!(counter(base), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn finds_functions_by_their_bytes_and_globals_through_them() {
+    let base = fake_image(0xABCD_0005);
+    let ini = "[funcs]\nFINDER = 84 C9 75 08 48 8B 05 ?? ?? ?? ?? C3\nTWICE = C3\nNOPE = DE AD BE EF 01\n\
+               [globals]\nPED = FINDER, 7, B\nLOST = NOPE, 7, B\n[run3]\nenabled = on\n";
+    let dir = setup_with("funcs", base, 0xABCD_0005, "on", ini);
+    load(&dir);
+    let log = wait_for(&dir, "run3: ");
+    assert!(log.contains("funcs: FINDER at rva 0x7000"), "{log}");
+    assert!(log.contains("funcs: TWICE matches more than once: not used"), "{log}");
+    assert!(log.contains("funcs: NOPE not found"), "{log}");
+    assert!(log.contains("globals: PED at rva 0x4000"), "the global is the counter: {log}");
+    assert!(log.contains("globals: LOST cannot be read from NOPE"), "{log}");
+    assert!(log.contains("run3: global LOCAL_PLAYER_PED is missing: no cash experiments"), "{log}");
+    let log = wait_for(&dir, "patched");
+    assert!(log.contains("patched"), "the probe still runs without the cash layer: {log}");
+    for _ in 0..2 {
+        assert_eq!(call_stub(base), 1);
+    }
+    assert_eq!(counter(base), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }

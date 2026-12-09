@@ -10,6 +10,8 @@
 //! experiments on F6, F7 and F8 (`run2.rs`).
 
 mod config;
+mod inventory;
+mod money;
 mod native_game;
 mod natives;
 mod probe;
@@ -81,11 +83,11 @@ fn run() {
         log.line(&format!("no {CONFIG_FILE} next to the DLL: idle"));
         return;
     };
-    let cfg = config::parse(&text);
+    let mut cfg = config::parse(&text);
     for n in &cfg.notes {
         log.line(&format!("config: {n}"));
     }
-    let (Some(game), Some(frame)) = (cfg.game, cfg.frame) else {
+    let (Some(game), Some(frame)) = (cfg.game.take(), cfg.frame.take()) else {
         log.line("config has no [game] or no [frame] section: idle");
         return;
     };
@@ -151,19 +153,33 @@ fn run() {
     ));
 
     let handlers = find_commands(&mut log, &image, &cfg.natives);
+    let purse = if cfg.run3 {
+        build_purse(&mut log, &image, &cfg)
+    } else {
+        None
+    };
     let frequency = win::qpc_frequency();
     if !frame.patch {
         log.line("patch = off: nothing changed, probe ends");
         return;
     }
     probe::init(frequency, handler);
-    if cfg.run2 {
-        log.line(&format!(
-            "run2: F6 reads player and clock, F7 skips one hour, F8 requests an autosave ({} of {} commands found)",
-            handlers.len(),
-            run2::ALL_COMMANDS.len()
-        ));
-        native_game::start(native_game::NativeGame::new(handlers));
+    if cfg.run2 || purse.is_some() {
+        if cfg.run2 {
+            log.line(&format!(
+                "run2: F6 reads player and clock, F7 skips one hour, F8 requests an autosave ({} of {} commands found)",
+                handlers.len(),
+                run2::ALL_COMMANDS.len()
+            ));
+        }
+        let handlers = if cfg.run2 { handlers } else { Default::default() };
+        if purse.is_some() {
+            log.line("run3: NumPad 1 reads the cash, 2 takes one dollar, 3 gives one dollar");
+        }
+        native_game::start(
+            native_game::NativeGame::new(handlers),
+            purse.map(|p| Box::new(p) as Box<dyn money::Purse + Send>),
+        );
     }
     let jump = scan::jump_absolute(probe::frame_hook as *const () as usize as u64);
     // SAFETY: the 16-byte function was matched byte for byte; the jump is 14 bytes inside it.
@@ -173,6 +189,91 @@ fn run() {
     }
     log.line("patched: the update now passes through the probe");
     report(&mut log, frequency);
+}
+
+/// Finds the configured functions by their bytes (each must match exactly once).
+fn find_functions(
+    log: &mut Log,
+    image: &win::Image,
+    wanted: &[(String, scan::Pattern)],
+) -> std::collections::HashMap<String, usize> {
+    let mut found = std::collections::HashMap::new();
+    for (name, pattern) in wanted {
+        let mut hits = Vec::new();
+        for i in 0..image.code.len() {
+            let bytes = image.code_bytes(i);
+            hits.extend(
+                pattern
+                    .find_all(bytes, 2)
+                    .into_iter()
+                    .map(|at| image.code[i].0 + at),
+            );
+        }
+        match hits.as_slice() {
+            [one] => {
+                log.line(&format!("funcs: {name} at rva {:#x}", one - image.base));
+                found.insert(name.clone(), *one);
+            }
+            [] => log.line(&format!("funcs: {name} not found")),
+            _ => log.line(&format!("funcs: {name} matches more than once: not used")),
+        }
+    }
+    found
+}
+
+/// The address a `rip`-relative operand points at: `disp_at` is where the 32-bit displacement
+/// sits in the function, `next` where the instruction after it starts.
+fn rip_target(function: usize, disp_at: usize, next: usize) -> Option<usize> {
+    let disp = win::read::<i32>(function + disp_at)?;
+    usize::try_from((function + next) as i64 + i64::from(disp)).ok()
+}
+
+/// Everything the cash experiments need; `None` (with the reason logged) if any piece is missing.
+fn build_purse(log: &mut Log, image: &win::Image, cfg: &config::Config) -> Option<inventory::GamePurse> {
+    let funcs = find_functions(log, image, &cfg.funcs);
+    let mut globals = std::collections::HashMap::new();
+    for (name, func, disp, next) in &cfg.globals {
+        match funcs.get(func).and_then(|f| rip_target(*f, *disp, *next)) {
+            Some(at) => {
+                log.line(&format!("globals: {name} at rva {:#x}", at.wrapping_sub(image.base)));
+                globals.insert(name.clone(), at);
+            }
+            None => log.line(&format!("globals: {name} cannot be read from {func}")),
+        }
+    }
+    let missing = |what: &str, name: &str| {
+        let m = format!("run3: {what} {name} is missing: no cash experiments");
+        Err::<usize, String>(m)
+    };
+    let result = (|| {
+        let f = |n: &str| funcs.get(n).copied().map_or_else(|| missing("function", n), Ok);
+        let g = |n: &str| globals.get(n).copied().map_or_else(|| missing("global", n), Ok);
+        let id = |n: &str| {
+            cfg.ids
+                .get(n)
+                .copied()
+                .ok_or_else(|| format!("run3: [ids] {n} is missing: no cash experiments"))
+        };
+        Ok::<_, String>(inventory::GamePurse {
+            ped_cell: g("LOCAL_PLAYER_PED")?,
+            txn_none: g("INV_TXN_NONE")?,
+            inventory_get: f("INVENTORY_GET")?,
+            item_count_fn: f("INV_ITEM_COUNT")?,
+            add_fn: f("INV_ADD_ITEMS_CHECKED")?,
+            remove_fn: f("INV_REMOVE_ITEMS")?,
+            layout: inventory::Layout::from_map(&cfg.layout)?,
+            item: id("CASH_ITEM")?,
+            add_reason: id("CASH_ADD_REASON")?,
+            remove_reason: id("CASH_REMOVE_REASON")?,
+        })
+    })();
+    match result {
+        Ok(purse) => Some(purse),
+        Err(e) => {
+            log.line(&e);
+            None
+        }
+    }
 }
 
 /// Builds the id table from the game's exception table and looks up the configured commands.

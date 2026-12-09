@@ -164,8 +164,17 @@ pub fn image_at(base: usize) -> Option<Image> {
     })
 }
 
+/// Reads a `T` from game memory if (and only if) the whole range is committed and readable.
+pub fn read<T: Copy>(addr: usize) -> Option<T> {
+    if addr < 0x1_0000 || !readable(addr, std::mem::size_of::<T>()) {
+        return None;
+    }
+    // SAFETY: the range was just checked to be committed and readable.
+    Some(unsafe { (addr as *const T).read_unaligned() })
+}
+
 /// Whether `addr..addr+len` is committed, readable memory.
-fn readable(addr: usize, len: usize) -> bool {
+pub fn readable(addr: usize, len: usize) -> bool {
     let mut at = addr;
     while at < addr + len {
         match query(at) {

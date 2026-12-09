@@ -20,7 +20,20 @@
 //!
 //! [run2]
 //! enabled = on                   # F6 read, F7 skip an hour, F8 autosave (see run2.rs)
+//!
+//! [funcs]                        # game functions by their first bytes (?? is a wildcard)
+//! INVENTORY_GET = 48 83 EC 28 ...
+//! [globals]                      # NAME = function, offset of a rip-relative disp32, offset after it
+//! LOCAL_PLAYER_PED = FIND_PLAYER_PED, 7, B
+//! [layout]                       # structure offsets (hex)
+//! ENTITY_ID = 10
+//! [ids]                          # item and reason hashes (hex)
+//! CASH_ITEM = 12345678
+//! [run3]
+//! enabled = on                   # NumPad 1 read money, 2 take $1, 3 give $1 (see money.rs)
 //! ```
+
+use std::collections::HashMap;
 
 use crate::scan::Pattern;
 
@@ -47,6 +60,16 @@ pub struct Config {
     pub natives: Vec<(String, u64)>,
     /// `[run2] enabled`: the key-driven experiments.
     pub run2: bool,
+    /// `[run3] enabled`: the money experiments.
+    pub run3: bool,
+    /// `[funcs]`: name -> first bytes of a game function.
+    pub funcs: Vec<(String, Pattern)>,
+    /// `[globals]`: name, function name, offset of the disp32, offset of the next instruction.
+    pub globals: Vec<(String, String, usize, usize)>,
+    /// `[layout]`: structure offsets by name.
+    pub layout: HashMap<String, usize>,
+    /// `[ids]`: item and reason hashes by name.
+    pub ids: HashMap<String, u32>,
     /// Lines that were not understood, for the log.
     pub notes: Vec<String>,
 }
@@ -95,14 +118,69 @@ pub fn parse(text: &str) -> Config {
             }
             continue;
         }
-        if section == "run2" {
+        if section == "run2" || section == "run3" {
             match key.as_str() {
                 "enabled" => {
-                    cfg.run2 = matches!(value.to_ascii_lowercase().as_str(), "on" | "true" | "1")
+                    let on = matches!(value.to_ascii_lowercase().as_str(), "on" | "true" | "1");
+                    if section == "run2" {
+                        cfg.run2 = on;
+                    } else {
+                        cfg.run3 = on;
+                    }
                 }
                 _ => cfg.notes.push(format!("line {}: unknown key {key}", n + 1)),
             }
             continue;
+        }
+        let name = key.to_ascii_uppercase();
+        let hex = |v: &str| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok();
+        match section.as_str() {
+            "funcs" => {
+                match Pattern::parse(value) {
+                    Some(p) => cfg.funcs.push((name, p)),
+                    None => cfg
+                        .notes
+                        .push(format!("line {}: {key} is not a byte pattern", n + 1)),
+                }
+                continue;
+            }
+            "globals" => {
+                let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+                match parts.as_slice() {
+                    [func, disp, next] => match (hex(disp), hex(next)) {
+                        (Some(d), Some(x)) => cfg.globals.push((
+                            name,
+                            func.to_ascii_uppercase(),
+                            d as usize,
+                            x as usize,
+                        )),
+                        _ => cfg.notes.push(format!("line {}: bad offsets", n + 1)),
+                    },
+                    _ => cfg
+                        .notes
+                        .push(format!("line {}: expected FUNC, disp, next", n + 1)),
+                }
+                continue;
+            }
+            "layout" => {
+                match hex(value) {
+                    Some(v) => {
+                        cfg.layout.insert(name, v as usize);
+                    }
+                    None => cfg.notes.push(format!("line {}: not a hex offset", n + 1)),
+                }
+                continue;
+            }
+            "ids" => {
+                match hex(value).and_then(|v| u32::try_from(v).ok()) {
+                    Some(v) => {
+                        cfg.ids.insert(name, v);
+                    }
+                    None => cfg.notes.push(format!("line {}: not a 32-bit hex id", n + 1)),
+                }
+                continue;
+            }
+            _ => {}
         }
         if section != "frame" {
             cfg.notes
@@ -178,6 +256,20 @@ mod tests {
         assert!(c.run2);
         assert_eq!(c.notes.len(), 1, "{:?}", c.notes);
         assert!(!parse("[run2]\nenabled = off\n").run2);
+    }
+
+    #[test]
+    fn reads_functions_globals_layout_and_ids() {
+        let c = parse(
+            "[funcs]\nget = 48 ?? C3\n[globals]\nped = find_ped, 7, B\nbad = x\n[layout]\nentity_id = 10\n[ids]\ncash = 0x12345678\n[run3]\nenabled = on\n",
+        );
+        assert_eq!(c.funcs.len(), 1);
+        assert_eq!(c.funcs[0].0, "GET");
+        assert_eq!(c.globals, vec![("PED".to_string(), "FIND_PED".to_string(), 7, 0xB)]);
+        assert_eq!(c.layout.get("ENTITY_ID"), Some(&0x10));
+        assert_eq!(c.ids.get("CASH"), Some(&0x1234_5678));
+        assert!(c.run3);
+        assert_eq!(c.notes.len(), 1, "{:?}", c.notes);
     }
 
     #[test]

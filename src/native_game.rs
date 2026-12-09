@@ -5,14 +5,24 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use crate::money::{MoneyAction, MoneyPlan, Purse};
 use crate::natives::{invoke, Args, Results};
 use crate::run2::{Action, Game, Plan};
 
-/// Virtual-key codes: F6, F7, F8.
-const KEYS: [(i32, Action); 3] = [
-    (0x75, Action::Read),
-    (0x76, Action::SkipHour),
-    (0x77, Action::Save),
+#[derive(Clone, Copy)]
+enum Press {
+    Run2(Action),
+    Money(MoneyAction),
+}
+
+/// Virtual-key codes: F6, F7, F8 (script commands) and NumPad 1, 2, 3 (cash).
+const KEYS: [(i32, Press); 6] = [
+    (0x75, Press::Run2(Action::Read)),
+    (0x76, Press::Run2(Action::SkipHour)),
+    (0x77, Press::Run2(Action::Save)),
+    (0x61, Press::Money(MoneyAction::Read)),
+    (0x62, Press::Money(MoneyAction::Take)),
+    (0x63, Press::Money(MoneyAction::Give)),
 ];
 
 pub struct NativeGame {
@@ -37,6 +47,8 @@ impl Game for NativeGame {
 struct Active {
     game: NativeGame,
     plan: Plan,
+    purse: Option<Box<dyn Purse + Send>>,
+    money: MoneyPlan,
     held: [bool; KEYS.len()],
     start: Instant,
 }
@@ -44,12 +56,14 @@ struct Active {
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Turns the experiments on.
-pub fn start(game: NativeGame) {
+/// Turns the experiments on; `purse` enables the cash keys.
+pub fn start(game: NativeGame, purse: Option<Box<dyn Purse + Send>>) {
     if let Ok(mut active) = ACTIVE.lock() {
         *active = Some(Active {
             game,
             plan: Plan::new(),
+            purse,
+            money: MoneyPlan::new(),
             held: [false; KEYS.len()],
             start: Instant::now(),
         });
@@ -74,16 +88,26 @@ pub fn on_frame() {
         return;
     };
     let now = active.start.elapsed().as_millis() as u64;
-    let mut action = None;
+    let mut press = None;
     for (i, (vk, what)) in KEYS.iter().enumerate() {
         let down = crate::win::key_down(*vk);
-        if down && !active.held[i] && action.is_none() {
-            action = Some(*what);
+        if down && !active.held[i] && press.is_none() {
+            press = Some(*what);
         }
         active.held[i] = down;
     }
+    let (action, money) = match press {
+        Some(Press::Run2(a)) => (Some(a), None),
+        Some(Press::Money(m)) => (None, Some(m)),
+        None => (None, None),
+    };
     let mut out = Vec::new();
     active.plan.step(&mut active.game, action, now, &mut out);
+    match &mut active.purse {
+        Some(purse) => active.money.step(purse.as_mut(), money, now, &mut out),
+        None if money.is_some() => out.push("MONEY not available: the cash layer was not set up".into()),
+        None => {}
+    }
     if !out.is_empty() {
         if let Ok(mut pending) = PENDING.lock() {
             pending.extend(out);

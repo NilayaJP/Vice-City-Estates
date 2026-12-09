@@ -1,0 +1,371 @@
+//! The real purse: the player's cash item in the game's inventory, through the game's own
+//! functions (found by their first bytes) and a few structure offsets (all from the private
+//! settings file; this file holds no game numbers).
+//!
+//! Reading walks the inventory's item map with every pointer checked first; changing calls the
+//! game's queued add and remove transactions, which land a frame or more later.
+
+use std::collections::HashMap;
+
+use crate::money::{Purse, Snapshot, Stack};
+use crate::win::read;
+
+/// Structure offsets, by the names used in the `[layout]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layout {
+    pub entity_id: usize,
+    /// The item-query sub-object the count and remove functions take, inside the inventory.
+    pub query: usize,
+    /// Where the add function's object pointer sits, inside the inventory.
+    pub txn_object: usize,
+    pub container: usize,
+    pub group_count: usize,
+    pub groups: usize,
+    pub group_size: usize,
+    /// Slots (and control bytes) per group, size of a slot, and the item pointer's offset in it.
+    pub slots: usize,
+    pub slot_size: usize,
+    pub slot_item: usize,
+    pub item_def: usize,
+    pub def_hash: usize,
+    pub item_count: usize,
+}
+
+impl Layout {
+    #[cfg(test)]
+    pub const NAMES: [&'static str; 13] = [
+        "ENTITY_ID",
+        "INV_QUERY",
+        "INV_TXN_OBJECT",
+        "INV_CONTAINER",
+        "MAP_GROUP_COUNT",
+        "MAP_GROUPS",
+        "MAP_GROUP_SIZE",
+        "MAP_SLOTS",
+        "MAP_SLOT_SIZE",
+        "MAP_SLOT_ITEM",
+        "ITEM_DEF",
+        "DEF_HASH",
+        "ITEM_COUNT",
+    ];
+
+    /// Reads every offset; the error names the first one that is missing.
+    pub fn from_map(map: &HashMap<String, usize>) -> Result<Layout, String> {
+        let get = |name: &str| {
+            map.get(name)
+                .copied()
+                .ok_or_else(|| format!("[layout] {name} is missing"))
+        };
+        Ok(Layout {
+            entity_id: get("ENTITY_ID")?,
+            query: get("INV_QUERY")?,
+            txn_object: get("INV_TXN_OBJECT")?,
+            container: get("INV_CONTAINER")?,
+            group_count: get("MAP_GROUP_COUNT")?,
+            groups: get("MAP_GROUPS")?,
+            group_size: get("MAP_GROUP_SIZE")?,
+            slots: get("MAP_SLOTS")?,
+            slot_size: get("MAP_SLOT_SIZE")?,
+            slot_item: get("MAP_SLOT_ITEM")?,
+            item_def: get("ITEM_DEF")?,
+            def_hash: get("DEF_HASH")?,
+            item_count: get("ITEM_COUNT")?,
+        })
+    }
+}
+
+/// The addresses and ids the purse works with.
+#[derive(Clone, Debug)]
+pub struct GamePurse {
+    /// Address of the cell that holds the local player's entity pointer.
+    pub ped_cell: usize,
+    /// Address of the 32-bit value the game writes for a refused transaction.
+    pub txn_none: usize,
+    pub inventory_get: usize,
+    pub item_count_fn: usize,
+    pub add_fn: usize,
+    pub remove_fn: usize,
+    pub layout: Layout,
+    /// The cash item's hash and the reasons the game accepts for adding and removing it.
+    pub item: u32,
+    pub add_reason: u32,
+    pub remove_reason: u32,
+}
+
+/// How many bytes of each stack's item structure are logged.
+const HEAD_BYTES: usize = 0x60;
+/// The most groups walked (a corrupt count must not loop for long).
+const MAX_GROUPS: usize = 4096;
+
+impl GamePurse {
+    fn inventory(&self) -> Result<usize, String> {
+        let ped = read::<usize>(self.ped_cell).filter(|p| *p != 0).ok_or("no local player yet")?;
+        let id = read::<u32>(ped + self.layout.entity_id).ok_or("the player entity is not readable")?;
+        // SAFETY: `inventory_get` is the game's function found by its bytes; it takes an entity id.
+        let inv = unsafe {
+            let f: unsafe extern "system" fn(u32) -> usize = std::mem::transmute(self.inventory_get);
+            f(id)
+        };
+        (inv != 0).then_some(inv).ok_or_else(|| "the player has no inventory".to_string())
+    }
+
+    /// Every stack of the cash item, read with checked pointers.
+    fn stacks(&self, inv: usize) -> Result<Vec<Stack>, String> {
+        let l = &self.layout;
+        let container = read::<usize>(inv + l.container).filter(|p| *p != 0).ok_or("no item container")?;
+        let count = read::<u32>(container + l.group_count).unwrap_or(0) as usize;
+        let groups = read::<usize>(container + l.groups).unwrap_or(0);
+        if !(1..=MAX_GROUPS).contains(&count) || groups == 0 {
+            return Err(format!("the item map looks wrong ({count} groups)"));
+        }
+        let mut out = Vec::new();
+        for g in 0..count {
+            let group = groups + g * l.group_size;
+            for slot in 0..l.slots {
+                if read::<u8>(group + slot).is_none_or(|c| c >= 0x80) {
+                    continue;
+                }
+                let at = group + l.slots + slot * l.slot_size + l.slot_item;
+                let Some(item) = read::<usize>(at).filter(|p| *p != 0) else {
+                    continue;
+                };
+                let Some(def) = read::<usize>(item + l.item_def).filter(|p| *p != 0) else {
+                    continue;
+                };
+                if read::<u32>(def + l.def_hash) != Some(self.item) {
+                    continue;
+                }
+                let head = (0..HEAD_BYTES / 8)
+                    .filter_map(|i| read::<u64>(item + i * 8))
+                    .flat_map(u64::to_le_bytes)
+                    .collect();
+                out.push(Stack {
+                    count: read::<i64>(item + l.item_count).unwrap_or(-1),
+                    head,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn txn_none(&self) -> Result<u32, String> {
+        read::<u32>(self.txn_none).ok_or_else(|| "the no-transaction value is not readable".to_string())
+    }
+}
+
+impl Purse for GamePurse {
+    fn read(&mut self) -> Result<Snapshot, String> {
+        let inv = self.inventory()?;
+        // SAFETY: the game's count function: (item query, item hash) -> count.
+        let total = unsafe {
+            let f: unsafe extern "system" fn(usize, u32) -> i32 = std::mem::transmute(self.item_count_fn);
+            f(inv + self.layout.query, self.item)
+        };
+        Ok(Snapshot {
+            total: i64::from(total),
+            stacks: self.stacks(inv)?,
+        })
+    }
+
+    fn give(&mut self, n: u32) -> Result<bool, String> {
+        let inv = self.inventory()?;
+        let object = read::<usize>(inv + self.layout.txn_object)
+            .filter(|p| *p != 0)
+            .ok_or("the inventory has no transaction object")?;
+        let none = self.txn_none()?;
+        let mut txn = none;
+        let flag = 0u8;
+        // SAFETY: the game's add function: (object, out txn, item, count, reason, flag pointer).
+        unsafe {
+            let f: unsafe extern "system" fn(usize, *mut u32, u32, i64, u32, *const u8) =
+                std::mem::transmute(self.add_fn);
+            f(object, &mut txn, self.item, i64::from(n), self.add_reason, &flag);
+        }
+        Ok(txn != none)
+    }
+
+    fn take(&mut self, n: u32) -> Result<bool, String> {
+        let inv = self.inventory()?;
+        let none = self.txn_none()?;
+        let mut txn = none;
+        // SAFETY: the game's remove function: (item query, out txn, item, count, reason, 0).
+        unsafe {
+            let f: unsafe extern "system" fn(usize, *mut u32, u32, i64, u32, i32) =
+                std::mem::transmute(self.remove_fn);
+            f(inv + self.layout.query, &mut txn, self.item, i64::from(n), self.remove_reason, 0);
+        }
+        Ok(txn != none)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, AtomicU32, AtomicUsize, Ordering::SeqCst};
+
+    // The fake game functions are plain functions, so what they see lives in statics.
+    static INVENTORY: AtomicUsize = AtomicUsize::new(0);
+    static TOTAL: AtomicI64 = AtomicI64::new(0);
+    static ASKED_ID: AtomicU32 = AtomicU32::new(0);
+    static LAST: [AtomicI64; 5] = [const { AtomicI64::new(-1) }; 5];
+    static REFUSE: AtomicU32 = AtomicU32::new(0);
+    const NONE: u32 = 0xFFFF_FFFF;
+
+    unsafe extern "system" fn fake_inventory_get(id: u32) -> usize {
+        ASKED_ID.store(id, SeqCst);
+        INVENTORY.load(SeqCst)
+    }
+    unsafe extern "system" fn fake_count(query: usize, hash: u32) -> i32 {
+        assert_eq!(query, INVENTORY.load(SeqCst) + QUERY);
+        assert_eq!(hash, ITEM);
+        TOTAL.load(SeqCst) as i32
+    }
+    unsafe extern "system" fn fake_remove(query: usize, txn: *mut u32, hash: u32, n: i64, reason: u32, zero: i32) {
+        assert_eq!((query, hash, zero), (INVENTORY.load(SeqCst) + QUERY, ITEM, 0));
+        LAST[0].store(-n, SeqCst);
+        LAST[1].store(i64::from(reason), SeqCst);
+        if REFUSE.load(SeqCst) == 0 {
+            *txn = 5;
+        }
+    }
+    unsafe extern "system" fn fake_add(object: usize, txn: *mut u32, hash: u32, n: i64, reason: u32, flag: *const u8) {
+        assert_eq!((object, hash, *flag), (0xABC0, ITEM, 0));
+        LAST[2].store(n, SeqCst);
+        LAST[3].store(i64::from(reason), SeqCst);
+        if REFUSE.load(SeqCst) == 0 {
+            *txn = 6;
+        }
+    }
+
+    // A made-up layout (not the game's).
+    const QUERY: usize = 0x40;
+    const ITEM: u32 = 0x1234_5678;
+    fn layout() -> Layout {
+        Layout {
+            entity_id: 0x10,
+            query: QUERY,
+            txn_object: 0x48,
+            container: 0x8,
+            group_count: 0x20,
+            groups: 0x28,
+            group_size: 0x30 + 3 * 16,
+            slots: 3,
+            slot_size: 16,
+            slot_item: 8,
+            item_def: 0x10,
+            def_hash: 0x4,
+            item_count: 0x18,
+        }
+    }
+
+    /// Builds a fake inventory: two groups of three slots; slot 0 of group 0 and slot 2 of group 1
+    /// hold cash stacks, slot 1 of group 0 holds another item, the rest are empty.
+    struct World {
+        _keep: Vec<Box<[u8]>>,
+        purse: GamePurse,
+    }
+
+    fn world() -> World {
+        let l = layout();
+        let mut keep: Vec<Box<[u8]>> = Vec::new();
+        let mut alloc = |n: usize| -> usize {
+            let b = vec![0u8; n].into_boxed_slice();
+            let at = b.as_ptr() as usize;
+            keep.push(b);
+            at
+        };
+        let put = |at: usize, bytes: &[u8]| unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
+        let def_cash = alloc(0x20);
+        put(def_cash + l.def_hash, &ITEM.to_le_bytes());
+        let def_other = alloc(0x20);
+        put(def_other + l.def_hash, &0xDEAD_u32.to_le_bytes());
+        let item = |def: usize, count: i64, tag: u8, alloc: &mut dyn FnMut(usize) -> usize| {
+            let at = alloc(0x80);
+            put(at + l.item_def, &def.to_le_bytes());
+            put(at + l.item_count, &count.to_le_bytes());
+            put(at, &[tag]);
+            at
+        };
+        let wallet = item(def_cash, 480, 0xA1, &mut alloc);
+        let bank = item(def_cash, 20, 0xB2, &mut alloc);
+        let other = item(def_other, 9, 0xC3, &mut alloc);
+        let groups = alloc(2 * l.group_size);
+        let slot = |g: usize, s: usize| groups + g * l.group_size + l.slots + s * l.slot_size + l.slot_item;
+        // control bytes: 0 = used, 0xFF = empty
+        for g in 0..2 {
+            put(groups + g * l.group_size, &[0xFF; 3]);
+        }
+        put(groups, &[0, 0, 0xFF]);
+        put(groups + l.group_size, &[0xFF, 0xFF, 0]);
+        put(slot(0, 0), &wallet.to_le_bytes());
+        put(slot(0, 1), &other.to_le_bytes());
+        put(slot(1, 2), &bank.to_le_bytes());
+        let container = alloc(0x40);
+        put(container + l.group_count, &2u32.to_le_bytes());
+        put(container + l.groups, &groups.to_le_bytes());
+        let inv = alloc(0x80);
+        put(inv + l.container, &container.to_le_bytes());
+        put(inv + l.txn_object, &0xABC0usize.to_le_bytes());
+        let ped = alloc(0x40);
+        put(ped + l.entity_id, &0x77u32.to_le_bytes());
+        let ped_cell = alloc(8);
+        put(ped_cell, &ped.to_le_bytes());
+        let none = alloc(4);
+        put(none, &NONE.to_le_bytes());
+        INVENTORY.store(inv, SeqCst);
+        TOTAL.store(500, SeqCst);
+        REFUSE.store(0, SeqCst);
+        let purse = GamePurse {
+            ped_cell,
+            txn_none: none,
+            inventory_get: fake_inventory_get as *const () as usize,
+            item_count_fn: fake_count as *const () as usize,
+            add_fn: fake_add as *const () as usize,
+            remove_fn: fake_remove as *const () as usize,
+            layout: l,
+            item: ITEM,
+            add_reason: 0xAD,
+            remove_reason: 0xDE,
+        };
+        World { _keep: keep, purse }
+    }
+
+    // The statics are shared, so everything runs in one test.
+    #[test]
+    fn reads_stacks_and_queues_changes_through_the_game_functions() {
+        let mut w = world();
+        let s = w.purse.read().unwrap();
+        assert_eq!(ASKED_ID.load(SeqCst), 0x77, "the entity id of the player is asked for");
+        assert_eq!(s.total, 500);
+        let counts: Vec<i64> = s.stacks.iter().map(|k| k.count).collect();
+        assert_eq!(counts, vec![480, 20], "only the cash stacks, in map order");
+        assert_eq!(s.stacks[0].head[0], 0xA1);
+        assert_eq!(s.stacks[1].head[0], 0xB2);
+        assert_eq!(s.stacks[0].head.len(), HEAD_BYTES);
+
+        assert_eq!(w.purse.take(1), Ok(true));
+        assert_eq!((LAST[0].load(SeqCst), LAST[1].load(SeqCst)), (-1, 0xDE));
+        assert_eq!(w.purse.give(1), Ok(true));
+        assert_eq!((LAST[2].load(SeqCst), LAST[3].load(SeqCst)), (1, 0xAD));
+
+        REFUSE.store(1, SeqCst);
+        assert_eq!(w.purse.take(1), Ok(false), "a transaction left at the none value is a refusal");
+        assert_eq!(w.purse.give(1), Ok(false));
+
+        // no player yet / a wrong item map are errors, not crashes
+        let mut broken = world();
+        broken.purse.ped_cell = broken.purse.txn_none; // holds 0xFFFFFFFF: not a pointer
+        assert!(broken.purse.read().is_err());
+        let mut nomap = world();
+        nomap.purse.layout.group_count += 0x10; // reads 0 groups
+        assert!(nomap.purse.read().unwrap_err().contains("looks wrong"));
+    }
+
+    #[test]
+    fn the_layout_names_the_missing_offset() {
+        let mut map: HashMap<String, usize> = Layout::NAMES.iter().map(|n| (n.to_string(), 1)).collect();
+        assert!(Layout::from_map(&map).is_ok());
+        map.remove("MAP_SLOT_ITEM");
+        assert_eq!(Layout::from_map(&map).unwrap_err(), "[layout] MAP_SLOT_ITEM is missing");
+    }
+}
