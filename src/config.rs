@@ -32,6 +32,9 @@
 //! CASH_ITEM = 12345678
 //! [run3]
 //! enabled = on                   # NumPad 1 read money, 2 take $1, 3 give $1 (see money.rs)
+//! [run5]
+//! enabled = on                   # Home, Insert, Page Down: read-only look at the script data (see scripts.rs)
+//!
 //! [run4]
 //! enabled = on                   # NumPad 5-9, 0 and Decimal: teleport, notices, vehicle (see run4.rs)
 //! ```
@@ -67,6 +70,8 @@ pub struct Config {
     pub run3: bool,
     /// `[run4] enabled`: the teleport, notice and vehicle experiments.
     pub run4: bool,
+    /// `[run5] enabled`: the read-only script data snapshots (see scripts.rs).
+    pub run5: bool,
     /// `[funcs]`: name -> first bytes of a game function.
     pub funcs: Vec<(String, Pattern)>,
     /// Optional rva (from `pattern @ rva`) that picks among several matches of a function pattern.
@@ -125,13 +130,14 @@ pub fn parse(text: &str) -> Config {
             }
             continue;
         }
-        if section == "run2" || section == "run3" || section == "run4" {
+        if section == "run2" || section == "run3" || section == "run4" || section == "run5" {
             match key.as_str() {
                 "enabled" => {
                     let on = matches!(value.to_ascii_lowercase().as_str(), "on" | "true" | "1");
                     match section.as_str() {
                         "run2" => cfg.run2 = on,
                         "run3" => cfg.run3 = on,
+                        "run5" => cfg.run5 = on,
                         _ => cfg.run4 = on,
                     }
                 }

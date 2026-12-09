@@ -19,6 +19,7 @@ mod probe;
 mod run2;
 mod run4;
 mod scan;
+mod scripts;
 mod win;
 
 use std::ffi::c_void;
@@ -168,13 +169,24 @@ fn run() {
     let run4 = cfg
         .run4
         .then(|| build_run4(&mut log, &cfg, &funcs, &globals));
+    let run5 = if cfg.run5 {
+        match scripts::Layout::from_map(&cfg.layout, image.base) {
+            Ok(l) => Some((l, folder.clone())),
+            Err(e) => {
+                log.line(&format!("run5: {e}: no script snapshots"));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let frequency = win::qpc_frequency();
     if !frame.patch {
         log.line("patch = off: nothing changed, probe ends");
         return;
     }
     probe::init(frequency, handler);
-    if cfg.run2 || purse.is_some() || run4.is_some() {
+    if cfg.run2 || purse.is_some() || run4.is_some() || run5.is_some() {
         if cfg.run2 {
             log.line(&format!(
                 "run2: F6 reads player and clock, F7 skips one hour, F8 requests an autosave ({} of {} commands found)",
@@ -188,6 +200,9 @@ fn run() {
         if run4.is_some() {
             log.line("run4: NumPad 5 marks the position, 6 teleports back, 7 turns, 8 shows a notice, 9 clears it, 0 reads the vehicle, Decimal marks it as owned");
         }
+        if run5.is_some() {
+            log.line("run5: Home lists the script threads, Insert takes a snapshot of their data into a file, Page Down logs the save block directories (read-only)");
+        }
         if purse.is_some() {
             log.line("run3: NumPad 1 reads the cash, 2 takes one dollar, 3 gives one dollar");
         }
@@ -196,6 +211,7 @@ fn run() {
             purse.map(|p| Box::new(p) as Box<dyn money::Purse + Send>),
             cfg.run2,
             run4,
+            run5,
         );
     }
     let jump = scan::jump_absolute(probe::frame_hook as *const () as usize as u64);

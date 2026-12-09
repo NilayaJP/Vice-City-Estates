@@ -9,17 +9,19 @@ use crate::money::{MoneyAction, MoneyPlan, Purse};
 use crate::natives::{invoke, Args, Results};
 use crate::run2::{Action, Game, Plan};
 use crate::run4::{self, Engine};
+use crate::scripts;
 
 #[derive(Clone, Copy)]
 enum Press {
     Run2(Action),
     Money(MoneyAction),
     Run4(run4::Action),
+    Run5(scripts::Action),
 }
 
 /// Virtual-key codes: F6, F7, F8 and NumPad 4 (script commands), NumPad 1, 2, 3 (cash), NumPad 5-9,
 /// 0 and Decimal (teleport, notices, vehicle), NumPad + and - (one bank dollar out and back), * (repair), / (refresh the displays).
-const KEYS: [(i32, Press); 18] = [
+const KEYS: [(i32, Press); 21] = [
     (0x75, Press::Run2(Action::Read)),
     (0x76, Press::Run2(Action::SkipHour)),
     (0x77, Press::Run2(Action::Save)),
@@ -38,6 +40,9 @@ const KEYS: [(i32, Press); 18] = [
     (0x6D, Press::Money(MoneyAction::BankGive)),
     (0x6A, Press::Money(MoneyAction::BankRepair)),
     (0x6F, Press::Money(MoneyAction::BankRefresh)),
+    (0x24, Press::Run5(scripts::Action::Threads)),
+    (0x2D, Press::Run5(scripts::Action::Snapshot)),
+    (0x22, Press::Run5(scripts::Action::Directories)),
 ];
 
 pub struct NativeGame {
@@ -148,6 +153,7 @@ struct Active {
     plan: Plan,
     run2: bool,
     run4: Option<(run4::Plan, Run4)>,
+    run5: Option<(scripts::Plan, scripts::Layout)>,
     purse: Option<Box<dyn Purse + Send>>,
     money: MoneyPlan,
     /// When each key was last seen down (a key counts as pressed again only after it was up for
@@ -168,6 +174,7 @@ pub fn start(
     purse: Option<Box<dyn Purse + Send>>,
     run2: bool,
     run4: Option<Run4>,
+    run5: Option<(scripts::Layout, std::path::PathBuf)>,
 ) {
     if let Ok(mut active) = ACTIVE.lock() {
         *active = Some(Active {
@@ -175,6 +182,7 @@ pub fn start(
             plan: Plan::new(),
             run2,
             run4: run4.map(|r| (run4::Plan::new(), r)),
+            run5: run5.map(|(l, dir)| (scripts::Plan::new(dir), l)),
             purse,
             money: MoneyPlan::new(),
             last_down: [None; KEYS.len()],
@@ -217,6 +225,10 @@ pub fn on_frame() {
         Some(Press::Run4(a)) => (None, None, Some(a)),
         _ => (None, None, None),
     };
+    let action5 = match press {
+        Some(Press::Run5(a)) => Some(a),
+        _ => None,
+    };
     let mut out = Vec::new();
     if active.run2 {
         active.plan.step(&mut active.game, action, now, &mut out);
@@ -232,6 +244,9 @@ pub fn on_frame() {
         ),
         None if action4.is_some() => out.push("RUN4 not enabled".into()),
         None => {}
+    }
+    if let Some((plan, layout)) = &mut active.run5 {
+        plan.step(&scripts::RealMem, layout, action5, &mut out);
     }
     match &mut active.purse {
         Some(purse) => active.money.step(purse.as_mut(), money, now, &mut out),
