@@ -9,6 +9,7 @@
 //! skip_max_hours = 12      # the longest single skip, 1 to 24
 //! skip_cooldown_s = 60     # real seconds between two skips
 //! skip_needs_calm = on     # no skip while wanted or in a mission
+//! language = en            # en or de
 //! ```
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +70,7 @@ impl EventSwitches {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
+    pub language: super::text::Lang,
     pub price_percent: u32,
     pub running_costs: Level,
     pub interest: Level,
@@ -81,6 +83,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
+            language: super::text::Lang::En,
             price_percent: 100,
             running_costs: Level::Normal,
             interest: Level::Normal,
@@ -109,6 +112,10 @@ pub fn parse(text: &str) -> (Options, Vec<String>) {
         let bad =
             |notes: &mut Vec<String>| notes.push(format!("line {}: bad value for {key}", n + 1));
         match key.as_str() {
+            "language" => match super::text::Lang::parse(value) {
+                Some(l) => o.language = l,
+                None => bad(&mut notes),
+            },
             "price_percent" => match value.parse::<u32>() {
                 Ok(v) if (25..=400).contains(&v) => o.price_percent = v,
                 _ => bad(&mut notes),
@@ -175,8 +182,9 @@ mod tests {
     #[test]
     fn reads_every_option() {
         let (o, notes) = parse(
-            "price_percent = 150\nrunning_costs = HIGH\ninterest = off\nevents = burglary, weather\nskip_max_hours = 6\nskip_cooldown_s = 0\nskip_needs_calm = off\n",
+            "price_percent = 150\nrunning_costs = HIGH\ninterest = off\nevents = burglary, weather\nskip_max_hours = 6\nskip_cooldown_s = 0\nskip_needs_calm = off\nlanguage = de\n",
         );
+        assert_eq!(o.language, super::super::text::Lang::De);
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(o.price_percent, 150);
         assert_eq!((o.running_costs, o.interest), (Level::High, Level::Off));

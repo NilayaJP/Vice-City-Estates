@@ -9,13 +9,16 @@
 
 pub mod calendar;
 pub mod catalog;
+pub mod controller;
 pub mod economy;
 pub mod events;
 pub mod market;
+pub mod menu;
 pub mod options;
 pub mod persist;
 pub mod skip;
 pub mod state;
+pub mod text;
 
 /// A small deterministic random number generator (xorshift64*), so market moves and events
 /// replay the same from a seed (and tests can pin them).
