@@ -7,12 +7,12 @@ A real-estate mod for the single-player game: buy, move into, furnish, upgrade, 
 Status: **planning**. Nothing is implemented yet. The design document is kept locally (German) and is not part of this repository.
 
 ## How it will run
-The mod is a DLL for the `mods\` folder of the larp port's mod loader (`larp_mod_init`), so other players can install it by copying one folder. It keeps its own save file next to the game save and never writes the original save. Removing the mod loses no data.
+The mod is a self-contained DLL (or ASI) for the `mods\` folder. It is loaded by the community larp mod loader (`xinput1_4.dll` proxy by Koscheiles, used unchanged), which loads every DLL and ASI file of the mods folders and gives mods no API. So the mod brings its own runtime layer: byte-pattern search, hooks, script commands by hash and a small menu. It keeps its own save file next to the game save and never writes the original save. Removing the mod loses no data.
 
 ## Ground rules
 - No game files, assets, offsets or data tables in this repository. Everything the mod needs from the game is found at run time (patterns, hashes) by the loader.
 - Only original code, original data files and original text.
-- The mod needs the port's mod API v2 (pattern scan, native calls by hash, data folder, drawing); it is being added to the port.
+- The mod must work with the unmodified loader on stock larp. It may use extra help from our port's own mod API when that is present, but never requires it.
 
 ## Milestones (from the design document)
 1. Prototype: buy one property, save there, skip time
