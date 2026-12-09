@@ -120,8 +120,9 @@ pub fn encode(mem: &dyn Mem, recs: &[(usize, Vec<u8>)]) -> Vec<u8> {
 /// One registry table: its entries as (key, value) with the first bytes behind the value.
 pub fn registry(mem: &dyn Mem, l: &VehLayout, block: usize) -> Option<Vec<(u64, u64, Vec<u8>)>> {
     let t = l.reg_base + l.reg_stride * block;
-    let slots = mem.u32(t + 8)? as usize;
-    let ents = mem.u64(t + 0x10).filter(|p| plausible(*p))? as usize;
+    // Seen in the game: +0 vtable, +0x18 capacity, +0x1C used count, +0x20 pointer to the entries.
+    let slots = mem.u32(t + 0x1C)? as usize;
+    let ents = mem.u64(t + 0x20).filter(|p| plausible(*p))? as usize;
     if slots == 0 || slots > MAX_SLOTS {
         return None;
     }
@@ -229,6 +230,18 @@ impl Dumper {
                 }
                 Some(entries) => {
                     out.push(format!("REG block {block}: {} entr(ies)", entries.len()));
+                    let t = l.reg_base + l.reg_stride * block;
+                    if let Some(ep) = mem.u64(t + 0x20).filter(|p| plausible(*p)) {
+                        let raw = mem
+                            .bytes(ep as usize, 96)
+                            .map_or("unreadable".to_owned(), |b| {
+                                b.iter()
+                                    .map(|x| format!("{x:02X}"))
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            });
+                        out.push(format!("REG block {block}: first entry bytes [{raw}]"));
+                    }
                     for (key, val, head) in entries.iter().take(64) {
                         let inside = statics.iter().position(|(b, len)| {
                             (*val as usize) >= *b && (*val as usize) < b + len
@@ -373,8 +386,9 @@ mod tests {
         let l = layout();
         let t = l.reg_base + l.reg_stride * 16;
         let mut table = vec![0u8; 0x58];
-        table[8..12].copy_from_slice(&3u32.to_le_bytes());
-        table[0x10..0x18].copy_from_slice(&0x7000u64.to_le_bytes());
+        table[0x18..0x1C].copy_from_slice(&32u32.to_le_bytes());
+        table[0x1C..0x20].copy_from_slice(&3u32.to_le_bytes());
+        table[0x20..0x28].copy_from_slice(&0x7000u64.to_le_bytes());
         m.put(t, &table);
         let mut ents = Vec::new();
         for (k, v) in [(0x11u64, 0x8010u64), (0, 0), (0x22, 0x9000)] {
