@@ -21,7 +21,8 @@
 //! [run2]
 //! enabled = on                   # F6 read, F7 skip an hour, F8 autosave (see run2.rs)
 //!
-//! [funcs]                        # game functions by their first bytes (?? is a wildcard)
+//! [funcs]                        # game functions by their first bytes (?? is a wildcard); a trailing
+//!                                # "@ 1A2B3C" (rva, hex) settles a pattern that matches several places
 //! INVENTORY_GET = 48 83 EC 28 ...
 //! [globals]                      # NAME = function, offset of a rip-relative disp32, offset after it
 //! LOCAL_PLAYER_PED = FIND_PLAYER_PED, 7, B
@@ -68,6 +69,8 @@ pub struct Config {
     pub run4: bool,
     /// `[funcs]`: name -> first bytes of a game function.
     pub funcs: Vec<(String, Pattern)>,
+    /// Optional rva (from `pattern @ rva`) that picks among several matches of a function pattern.
+    pub func_hints: Vec<(String, usize)>,
     /// `[globals]`: name, function name, offset of the disp32, offset of the next instruction.
     pub globals: Vec<(String, String, usize, usize)>,
     /// `[layout]`: structure offsets by name.
@@ -140,8 +143,20 @@ pub fn parse(text: &str) -> Config {
         let hex = |v: &str| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok();
         match section.as_str() {
             "funcs" => {
-                match Pattern::parse(value) {
-                    Some(p) => cfg.funcs.push((name, p)),
+                let (bytes, hint) = match value.split_once('@') {
+                    Some((b, h)) => (
+                        b,
+                        usize::from_str_radix(h.trim().trim_start_matches("0x"), 16).ok(),
+                    ),
+                    None => (value, None),
+                };
+                match Pattern::parse(bytes) {
+                    Some(p) => {
+                        if let Some(h) = hint {
+                            cfg.func_hints.push((name.clone(), h));
+                        }
+                        cfg.funcs.push((name, p));
+                    }
                     None => cfg
                         .notes
                         .push(format!("line {}: {key} is not a byte pattern", n + 1)),
@@ -271,10 +286,11 @@ mod tests {
     #[test]
     fn reads_functions_globals_layout_and_ids() {
         let c = parse(
-            "[funcs]\nget = 48 ?? C3\n[globals]\nped = find_ped, 7, B\nbad = x\n[layout]\nentity_id = 10\n[ids]\ncash = 0x12345678\n[run3]\nenabled = on\n",
+            "[funcs]\nget = 48 ?? C3 @ 1A2B\n[globals]\nped = find_ped, 7, B\nbad = x\n[layout]\nentity_id = 10\n[ids]\ncash = 0x12345678\n[run3]\nenabled = on\n",
         );
         assert_eq!(c.funcs.len(), 1);
         assert_eq!(c.funcs[0].0, "GET");
+        assert_eq!(c.func_hints, vec![("GET".to_string(), 0x1A2B)]);
         assert_eq!(
             c.globals,
             vec![("PED".to_string(), "FIND_PED".to_string(), 7, 0xB)]

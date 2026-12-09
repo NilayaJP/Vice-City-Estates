@@ -242,7 +242,7 @@ fn finds_script_commands_by_their_id_and_keeps_the_frame_running() {
 #[test]
 fn finds_functions_by_their_bytes_and_globals_through_them() {
     let base = fake_image(0xABCD_0005);
-    let ini = "[funcs]\nFINDER = 84 C9 75 08 48 8B 05 ?? ?? ?? ?? C3\nTWICE = C3\nNOPE = DE AD BE EF 01\n\
+    let ini = "[funcs]\nFINDER = 84 C9 75 08 48 8B 05 ?? ?? ?? ?? C3\nTWICE = C3\nPICKED = C3 @ 700B\nNOPE = DE AD BE EF 01\n\
                [globals]\nPED = FINDER, 7, B\nLOST = NOPE, 7, B\n[run3]\nenabled = on\n";
     let dir = setup_with("funcs", base, 0xABCD_0005, "on", ini);
     load(&dir);
@@ -253,6 +253,10 @@ fn finds_functions_by_their_bytes_and_globals_through_them() {
         "{log}"
     );
     assert!(log.contains("funcs: NOPE not found"), "{log}");
+    assert!(
+        log.contains("funcs: PICKED at rva 0x700b (one of"),
+        "a hint picks among several matches: {log}"
+    );
     assert!(
         log.contains("globals: PED at rva 0x4000"),
         "the global is the counter: {log}"

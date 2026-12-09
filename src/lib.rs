@@ -178,7 +178,10 @@ fn run() {
         if cfg.run2 {
             log.line(&format!(
                 "run2: F6 reads player and clock, F7 skips one hour, F8 requests an autosave ({} of {} commands found)",
-                handlers.len(),
+                run2::ALL_COMMANDS
+                    .iter()
+                    .filter(|c| handlers.contains_key(**c))
+                    .count(),
                 run2::ALL_COMMANDS.len()
             ));
         }
@@ -210,15 +213,22 @@ fn find_functions(
     log: &mut Log,
     image: &win::Image,
     wanted: &[(String, scan::Pattern)],
+    hints: &[(String, usize)],
 ) -> std::collections::HashMap<String, usize> {
     let mut found = std::collections::HashMap::new();
     for (name, pattern) in wanted {
+        // A hint needs every match to choose from; without one two are enough to call it ambiguous.
+        let limit = if hints.iter().any(|(n, _)| n == name) {
+            4096
+        } else {
+            2
+        };
         let mut hits = Vec::new();
         for i in 0..image.code.len() {
             let bytes = image.code_bytes(i);
             hits.extend(
                 pattern
-                    .find_all(bytes, 2)
+                    .find_all(bytes, limit)
                     .into_iter()
                     .map(|at| image.code[i].0 + at),
             );
@@ -229,7 +239,20 @@ fn find_functions(
                 found.insert(name.clone(), *one);
             }
             [] => log.line(&format!("funcs: {name} not found")),
-            _ => log.line(&format!("funcs: {name} matches more than once: not used")),
+            many => {
+                let hint = hints.iter().find(|(n, _)| n == name).map(|(_, rva)| *rva);
+                match hint.and_then(|rva| many.iter().find(|at| **at - image.base == rva)) {
+                    Some(at) => {
+                        log.line(&format!(
+                            "funcs: {name} at rva {:#x} (one of {} matches, picked by its position)",
+                            at - image.base,
+                            many.len()
+                        ));
+                        found.insert(name.clone(), *at);
+                    }
+                    None => log.line(&format!("funcs: {name} matches more than once: not used")),
+                }
+            }
         }
     }
     found
@@ -246,7 +269,7 @@ type Named = std::collections::HashMap<String, usize>;
 
 /// The configured functions and the globals read through them.
 fn resolve(log: &mut Log, image: &win::Image, cfg: &config::Config) -> (Named, Named) {
-    let funcs = find_functions(log, image, &cfg.funcs);
+    let funcs = find_functions(log, image, &cfg.funcs, &cfg.func_hints);
     let mut globals = Named::new();
     for (name, func, disp, next) in &cfg.globals {
         match funcs.get(func).and_then(|f| rip_target(*f, *disp, *next)) {

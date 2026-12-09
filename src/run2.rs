@@ -50,12 +50,20 @@ pub enum Action {
     Interiors,
 }
 
-/// Interior handles tried (small whole numbers; the game answers with nothing for a bad one).
-const INTERIOR_HANDLES: u32 = 4096;
-/// Handles tried per frame, so the scan never costs a visible hitch.
+/// Interior handles are `index << 7 | 1` (seen in run 2b: 32 hits at exactly that spacing).
+const INTERIOR_SHIFT: u32 = 7;
+/// The scan ends after this many indices in a row without an interior...
+const INTERIOR_GAP: u32 = 256;
+/// ...or at this index.
+const INTERIOR_INDICES: u32 = 16_384;
+/// Indices tried per frame, so the scan never costs a visible hitch.
 const INTERIOR_PER_FRAME: u32 = 64;
 /// The scan stops listing after this many interiors.
-const INTERIOR_MAX: u32 = 400;
+const INTERIOR_MAX: u32 = 2_000;
+
+fn interior_handle(index: u32) -> u32 {
+    index << INTERIOR_SHIFT | 1
+}
 
 /// How often the autosave state is asked, and when we give up.
 const SAVE_POLL_MS: u64 = 100;
@@ -73,6 +81,7 @@ pub struct Plan {
 struct Scan {
     next: u32,
     found: u32,
+    misses: u32,
 }
 
 struct Save {
@@ -105,7 +114,11 @@ impl Plan {
                     ));
                 } else {
                     out.push("INTERIOR scan started".into());
-                    self.scan = Some(Scan { next: 1, found: 0 });
+                    self.scan = Some(Scan {
+                        next: 0,
+                        found: 0,
+                        misses: 0,
+                    });
                 }
             }
             Some(Action::SkipHour) => skip_hour(game, now, &mut self.recheck, out),
@@ -119,24 +132,32 @@ impl Plan {
             None => {}
         }
         if let Some(scan) = &mut self.scan {
-            let end = (scan.next + INTERIOR_PER_FRAME).min(INTERIOR_HANDLES + 1);
-            for handle in scan.next..end {
-                if scan.found >= INTERIOR_MAX {
+            let end = (scan.next + INTERIOR_PER_FRAME).min(INTERIOR_INDICES);
+            let mut finished = false;
+            for index in scan.next..end {
+                if scan.found >= INTERIOR_MAX || scan.misses >= INTERIOR_GAP {
+                    finished = true;
                     break;
                 }
+                let handle = interior_handle(index);
+                scan.next = index + 1;
                 let mut buf = [0u64; 3];
                 let mut args = Args::new();
                 args.u32(handle)
                     .ptr(buf.as_mut_ptr())
                     .ptr(buf[2..].as_mut_ptr());
                 if game.call(INTERIOR_LOCATION, &args, 0).is_none() {
+                    finished = true;
                     break;
                 }
-                if buf[2] != 0 {
+                if buf[2] == 0 {
+                    scan.misses += 1;
+                } else {
+                    scan.misses = 0;
                     scan.found += 1;
                     let f = |v: u64| f32::from_bits(v as u32);
                     out.push(format!(
-                        "INTERIOR handle {handle} at ({:.1}, {:.1}, {:.1}) name {:016X}",
+                        "INTERIOR handle {handle} (index {index}) at ({:.1}, {:.1}, {:.1}) name {:016X}",
                         f(buf[0]),
                         f(buf[0] >> 32),
                         f(buf[1]),
@@ -144,12 +165,16 @@ impl Plan {
                     ));
                 }
             }
-            scan.next = end;
-            if scan.next > INTERIOR_HANDLES || scan.found >= INTERIOR_MAX {
+            if scan.next >= INTERIOR_INDICES
+                || scan.found >= INTERIOR_MAX
+                || scan.misses >= INTERIOR_GAP
+            {
+                finished = true;
+            }
+            if finished {
                 out.push(format!(
-                    "INTERIOR scan done: {} found among {} handles",
-                    scan.found,
-                    scan.next - 1
+                    "INTERIOR scan done: {} found among {} indices",
+                    scan.found, scan.next
                 ));
                 self.scan = None;
             }
@@ -326,7 +351,7 @@ mod tests {
                         args.cells()[2] as *mut u64,
                     );
                     self.interior_calls += 1;
-                    if handle == 7 || handle == 4000 {
+                    if handle == interior_handle(7) || handle == interior_handle(40) {
                         // SAFETY: the plan passes pointers into its own buffer.
                         unsafe {
                             *vec_out = 1.5f32.to_bits() as u64 | (2.5f32.to_bits() as u64) << 32;
@@ -462,23 +487,19 @@ mod tests {
             frames += 1;
             assert!(frames < 200);
         }
-        assert_eq!(
-            frames,
-            u64::from(INTERIOR_HANDLES / INTERIOR_PER_FRAME),
-            "the whole range in slices"
-        );
-        assert_eq!(game.interior_calls, INTERIOR_HANDLES);
         assert!(
             lines
                 .iter()
-                .any(|l| l == "INTERIOR handle 7 at (1.5, 2.5, 3.5) name 00000000ABCD0007"),
+                .any(|l| l
+                    == "INTERIOR handle 897 (index 7) at (1.5, 2.5, 3.5) name 00000000ABCD0381"),
             "{lines:?}"
         );
-        assert!(lines.iter().any(|l| l.contains("handle 4000")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("(index 40)")), "{lines:?}");
         assert!(
-            lines.last().unwrap().contains("2 found among 4096 handles"),
-            "{lines:?}"
+            lines.last().unwrap().contains("2 found among 297 indices"),
+            "stops after a long gap past the last interior: {lines:?}"
         );
+        assert!(game.interior_calls < 400, "{}", game.interior_calls);
         assert!(run(&mut plan, &mut game, None, 99_999).is_empty());
         // a second scan can start again; a missing command is reported
         assert_eq!(
