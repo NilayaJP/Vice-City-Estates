@@ -1,8 +1,10 @@
 //! The menu as data: pages of selectable lines, driven by four keys (up, down, select, back).
 //! Whatever draws it (an overlay, the game's own UI) only has to show a [`Screen`] and pass keys.
 
-use super::catalog;
+use super::catalog::{self, ZoneKind};
 use super::controller::{Controller, Host};
+use super::economy;
+use super::parking;
 use super::state::Payment;
 use super::text::Lang;
 
@@ -23,11 +25,17 @@ pub enum Page {
     OwnedDetail(String),
     Upgrades(String),
     Statement,
+    /// Inside a property during a viewing: buy, rent or leave.
+    Viewing(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Next {
     Go(Page),
+    View(String),
+    LeaveView,
+    Rent(String),
+    EndLease(String),
     BuyCash(String),
     BuyFinanced(String),
     Sell(String),
@@ -76,6 +84,42 @@ fn tr(lang: Lang, en: &str, de: &str) -> String {
     if lang == Lang::De { de } else { en }.to_string()
 }
 
+/// One line per parking zone: how many of the player's tracked cars stand there, and a warning
+/// when there are more than the zone holds (nothing is ever removed).
+fn parking_lines(c: &Controller, host: &mut dyn Host, id: &str, l: Lang) -> Vec<(String, Next)> {
+    let Some(p) = c.property(id).filter(|p| !p.zones.is_empty()) else {
+        return Vec::new();
+    };
+    let vehicles = host.tracked_vehicles();
+    parking::count(p, &vehicles)
+        .iter()
+        .map(|z| {
+            let (en, de) = match z.kind {
+                ZoneKind::Outdoor => ("Outdoor parking", "Stellplatz"),
+                ZoneKind::Garage => ("Garage", "Garage"),
+            };
+            let n = z.parked.len();
+            let over = n > z.capacity as usize;
+            (
+                tr(
+                    l,
+                    &format!(
+                        "{en} {n} of {}{}",
+                        z.capacity,
+                        if over { " (over capacity)" } else { "" }
+                    ),
+                    &format!(
+                        "{de} {n} von {}{}",
+                        z.capacity,
+                        if over { " (überbelegt)" } else { "" }
+                    ),
+                ),
+                Next::Info,
+            )
+        })
+        .collect()
+}
+
 fn dollars(v: i64) -> String {
     let d = v.abs().to_string();
     let mut out = String::new();
@@ -104,6 +148,17 @@ impl Menu {
         match self.page().clone() {
             Page::Main => {
                 title = "Vice City Estates".to_string();
+                if let Some(v) = &c.state.viewing {
+                    let name = c.property(&v.id).map_or(v.id.clone(), |p| p.name.clone());
+                    items.push((
+                        tr(
+                            l,
+                            &format!("Viewing: {name}"),
+                            &format!("Besichtigung: {name}"),
+                        ),
+                        Next::Go(Page::Viewing(v.id.clone())),
+                    ));
+                }
                 items.push((
                     tr(l, "Properties for sale", "Immobilien zum Verkauf"),
                     Next::Go(Page::ForSale),
@@ -128,11 +183,10 @@ impl Menu {
             Page::ForSale => {
                 title = tr(l, "For sale", "Zu verkaufen");
                 let progress = host.progress_percent();
-                for p in c
-                    .catalog
-                    .properties
-                    .iter()
-                    .filter(|p| c.state.owned(&p.id).is_none())
+                for p in
+                    c.catalog.properties.iter().filter(|p| {
+                        c.state.owned(&p.id).is_none() && c.state.lease(&p.id).is_none()
+                    })
                 {
                     let price = c
                         .state
@@ -165,24 +219,56 @@ impl Menu {
                         ),
                         Next::Info,
                     ));
-                    items.push((
-                        tr(l, "Buy with cash", "Bar kaufen"),
-                        Next::BuyCash(id.clone()),
-                    ));
-                    items.push((
-                        tr(
-                            l,
-                            &format!(
-                                "Finance ({} down, {OFFER_YEARS} years)",
-                                dollars(q.min_down)
+                    if !c.property(&id).is_some_and(|p| p.offered()) {
+                        items.push((
+                            tr(
+                                l,
+                                "Not available (no interior)",
+                                "Nicht verfügbar (kein Innenraum)",
                             ),
-                            &format!(
-                                "Finanzieren ({} Anzahlung, {OFFER_YEARS} Jahre)",
-                                dollars(q.min_down)
+                            Next::Info,
+                        ));
+                    } else {
+                        items.push((
+                            tr(l, "View inside", "Innen besichtigen"),
+                            Next::View(id.clone()),
+                        ));
+                        let rent = economy::monthly_rent(q.price, c.options.running_costs);
+                        items.push((
+                            tr(
+                                l,
+                                &format!(
+                                    "Rent ({} a month, {} deposit)",
+                                    dollars(rent),
+                                    dollars(economy::deposit(rent))
+                                ),
+                                &format!(
+                                    "Mieten ({} im Monat, {} Kaution)",
+                                    dollars(rent),
+                                    dollars(economy::deposit(rent))
+                                ),
                             ),
-                        ),
-                        Next::BuyFinanced(id.clone()),
-                    ));
+                            Next::Rent(id.clone()),
+                        ));
+                        items.push((
+                            tr(l, "Buy with cash", "Bar kaufen"),
+                            Next::BuyCash(id.clone()),
+                        ));
+                        items.push((
+                            tr(
+                                l,
+                                &format!(
+                                    "Finance ({} down, {OFFER_YEARS} years)",
+                                    dollars(q.min_down)
+                                ),
+                                &format!(
+                                    "Finanzieren ({} Anzahlung, {OFFER_YEARS} Jahre)",
+                                    dollars(q.min_down)
+                                ),
+                            ),
+                            Next::BuyFinanced(id.clone()),
+                        ));
+                    }
                 }
             }
             Page::Owned => {
@@ -191,9 +277,43 @@ impl Menu {
                     let name = c.property(&o.id).map_or(o.id.clone(), |p| p.name.clone());
                     items.push((name, Next::Go(Page::OwnedDetail(o.id.clone()))));
                 }
+                for le in &c.state.leases {
+                    let name = c.property(&le.id).map_or(le.id.clone(), |p| p.name.clone());
+                    items.push((
+                        tr(
+                            l,
+                            &format!("{name} (rented)"),
+                            &format!("{name} (gemietet)"),
+                        ),
+                        Next::Go(Page::OwnedDetail(le.id.clone())),
+                    ));
+                }
             }
             Page::OwnedDetail(id) => {
                 title = c.property(&id).map_or(id.clone(), |p| p.name.clone());
+                if let Some(le) = c.state.lease(&id) {
+                    items.push((
+                        tr(
+                            l,
+                            &format!("Rent {} a month", dollars(le.rent)),
+                            &format!("Miete {} im Monat", dollars(le.rent)),
+                        ),
+                        Next::Info,
+                    ));
+                    items.push((
+                        tr(
+                            l,
+                            &format!("Deposit {}", dollars(le.deposit)),
+                            &format!("Kaution {}", dollars(le.deposit)),
+                        ),
+                        Next::Info,
+                    ));
+                    items.extend(parking_lines(c, host, &id, l));
+                    items.push((
+                        tr(l, "End lease", "Mietvertrag beenden"),
+                        Next::EndLease(id.clone()),
+                    ));
+                }
                 if let Some(o) = c.state.owned(&id) {
                     items.push((
                         tr(
@@ -203,6 +323,7 @@ impl Menu {
                         ),
                         Next::Info,
                     ));
+                    items.extend(parking_lines(c, host, &id, l));
                     if let Some(loan) = o.loan {
                         items.push((
                             tr(
@@ -271,6 +392,21 @@ impl Menu {
                             Next::Upgrade(id.clone(), u.id)
                         },
                     ));
+                }
+            }
+            Page::Viewing(id) => {
+                title = c.property(&id).map_or(id.clone(), |p| p.name.clone());
+                if c.state.viewing.as_ref().is_some_and(|v| v.id == id) {
+                    items.push((
+                        tr(l, "Buy (cash)", "Kaufen (bar)"),
+                        Next::BuyCash(id.clone()),
+                    ));
+                    items.push((
+                        tr(l, "Buy (loan)", "Kaufen (Kredit)"),
+                        Next::BuyFinanced(id.clone()),
+                    ));
+                    items.push((tr(l, "Rent", "Mieten"), Next::Rent(id.clone())));
+                    items.push((tr(l, "Leave", "Verlassen"), Next::LeaveView));
                 }
             }
             Page::Statement => {
@@ -356,6 +492,26 @@ impl Menu {
                     self.back();
                 }
                 Next::Go(p) => self.go(p),
+                Next::View(id) => {
+                    if c.view(host, &id).is_ok() {
+                        self.go(Page::Viewing(id));
+                    }
+                }
+                Next::LeaveView => {
+                    if c.leave_view(host) {
+                        self.back();
+                    }
+                }
+                Next::Rent(id) => {
+                    if c.rent(host, &id).is_ok() {
+                        self.back();
+                    }
+                }
+                Next::EndLease(id) => {
+                    if c.end_lease(host, &id).is_ok() {
+                        self.back();
+                    }
+                }
                 Next::BuyCash(id) => {
                     if c.buy(host, &id, Payment::Cash).is_ok() {
                         self.back();
@@ -537,6 +693,91 @@ mod tests {
             "{:?}",
             texts(&s)
         );
+    }
+
+    #[test]
+    fn viewing_renting_and_leaving_through_the_menu() {
+        let (mut c, mut h, mut m) = (controller(None), FakeHost::new(), Menu::default());
+        let door = c.property("loft_01").unwrap().entrance;
+        h.position = door;
+        select(&mut m, &mut c, &mut h, "Properties for sale");
+        select(&mut m, &mut c, &mut h, "Downtown Loft");
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(
+            s.contains("View inside") && s.contains("Rent ($1,050 a month"),
+            "{s}"
+        );
+        select(&mut m, &mut c, &mut h, "View inside");
+        assert_eq!(m.page(), &Page::Viewing("loft_01".into()));
+        assert!(c.state.viewing.is_some());
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        for line in ["Buy (cash)", "Buy (loan)", "Rent", "Leave"] {
+            assert!(s.contains(line), "{line} in {s}");
+        }
+        h.position = [0.0; 3];
+        select(&mut m, &mut c, &mut h, "Leave");
+        assert_eq!(m.page(), &Page::Listing("loft_01".into()));
+        assert_eq!((h.position, c.state.viewing.is_none()), (door, true));
+        // in again, and rent from inside
+        select(&mut m, &mut c, &mut h, "View inside");
+        let money = h.money;
+        select(&mut m, &mut c, &mut h, "Rent");
+        assert!(c.state.lease("loft_01").is_some());
+        assert!(c.state.viewing.is_none(), "renting ends the viewing");
+        assert_eq!(money - h.money, 2_100, "the deposit");
+        assert_eq!(m.page(), &Page::Listing("loft_01".into()));
+        // the leased home is in "My properties" with its own detail page
+        let mut m = Menu::default();
+        select(&mut m, &mut c, &mut h, "My properties");
+        select(&mut m, &mut c, &mut h, "Downtown Loft (rented)");
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(s.contains("End lease") && s.contains("Rent $1,050"), "{s}");
+        assert!(!s.contains("Sell") && !s.contains("Upgrades") && !s.contains("tenant"));
+        select(&mut m, &mut c, &mut h, "End lease");
+        assert!(c.state.leases.is_empty());
+        assert_eq!(m.page(), &Page::Owned);
+    }
+
+    #[test]
+    fn the_main_page_leads_back_into_an_open_viewing() {
+        let (mut c, mut h, mut m) = (controller(None), FakeHost::new(), Menu::default());
+        h.position = c.property("villa_07").unwrap().entrance;
+        c.view(&mut h, "villa_07").unwrap();
+        select(&mut m, &mut c, &mut h, "Viewing: Hillside Villa");
+        assert_eq!(m.page(), &Page::Viewing("villa_07".into()));
+        select(&mut m, &mut c, &mut h, "Buy (cash)");
+        assert!(c.state.owned("villa_07").is_some() && c.state.viewing.is_none());
+    }
+
+    #[test]
+    fn a_property_without_interior_is_not_available() {
+        let (mut c, mut h, mut m) = (controller(None), FakeHost::new(), Menu::default());
+        let text = catalog::SAMPLE.replace("interior sample_loft_room\n", "");
+        c.catalog = catalog::parse(&text).0;
+        select(&mut m, &mut c, &mut h, "Properties for sale");
+        select(&mut m, &mut c, &mut h, "Downtown Loft");
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(s.contains("Not available"), "{s}");
+        assert!(
+            !s.contains("View inside") && !s.contains("Buy with cash"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn the_detail_page_counts_parked_cars_and_warns_when_full() {
+        let (mut c, mut h, mut m) = (controller(None), FakeHost::new(), Menu::default());
+        c.buy(&mut h, "bungalow_03", crate::core::state::Payment::Cash)
+            .unwrap();
+        let spot = c.property("bungalow_03").unwrap().zones[0].centre;
+        h.vehicles = (1..=3)
+            .map(|key| crate::core::parking::Tracked { key, pos: spot })
+            .collect();
+        select(&mut m, &mut c, &mut h, "My properties");
+        select(&mut m, &mut c, &mut h, "Ocean View Bungalow");
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(s.contains("Outdoor parking 3 of 2 (over capacity)"), "{s}");
+        assert!(s.contains("Garage 0 of 2"), "{s}");
     }
 
     #[test]
