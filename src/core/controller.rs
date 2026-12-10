@@ -12,6 +12,7 @@ use super::events::{self, Context, Event};
 use super::options::Options;
 use super::parking::{self, Tracked};
 use super::persist::{self, Loaded};
+use super::rest::{self, RestRefusal, RestTarget};
 use super::skip;
 use super::state::{
     BillKind, Payment, Purchase, Refusal, Rental, Sale, Settled, State, Viewing, Work, WorkKind,
@@ -53,6 +54,12 @@ pub trait Host {
     fn tracked_vehicles(&mut self) -> Vec<Tracked>;
     /// Moves a parked vehicle to `to`; `false` if the game did not do it (the car stays).
     fn move_vehicle(&mut self, key: u32, to: [f32; 3]) -> bool;
+    /// Moves the game clock forward by whole hours (resting); `false` if the game refused.
+    fn skip_time(&mut self, hours_forward: u32) -> bool;
+    /// No wanted level and no fight going on (resting needs it).
+    fn calm(&self) -> bool;
+    /// Gives the recovery effect of a rest, level 1 to 3; `false` if that is not possible.
+    fn apply_rest(&mut self, level: u8) -> bool;
 }
 
 /// How close the player must be to a property's entrance to use it.
@@ -593,6 +600,89 @@ impl Controller {
         }
     }
 
+    /// The home the player holds (owned or rented) and is at: near its entrance or door spot,
+    /// inside its interior bounds, or inside its interior as the game reports it.
+    pub fn home_here(&self, host: &mut dyn Host) -> Option<String> {
+        let pos = host
+            .player_position()
+            .filter(|p| p.iter().all(|v| v.is_finite()));
+        let held = self
+            .catalog
+            .properties
+            .iter()
+            .filter(|p| self.state.owned(&p.id).is_some() || self.state.lease(&p.id).is_some());
+        for p in held {
+            let near = pos.is_some_and(|at| {
+                distance(p.entrance, at) <= ENTRANCE_RADIUS
+                    || p.door.is_some_and(|d| distance(d, at) <= ENTRANCE_RADIUS)
+                    || p.bounds.is_some_and(|b| b.contains(at))
+            });
+            if near
+                || p.interior
+                    .as_deref()
+                    .is_some_and(|i| host.player_in_interior(i))
+            {
+                return Some(p.id.clone());
+            }
+        }
+        None
+    }
+
+    /// Checks a rest: the hours the clock moves and the recovery level (0: none).
+    fn plan_rest(&self, host: &mut dyn Host, target: RestTarget) -> Result<(u32, u8), RestRefusal> {
+        if !self.options.time_skip_enabled {
+            return Err(RestRefusal::Off);
+        }
+        if self.state.viewing.is_some() {
+            return Err(RestRefusal::Viewing);
+        }
+        let id = self.home_here(host).ok_or(RestRefusal::NotAtHome)?;
+        if !host.calm() {
+            return Err(RestRefusal::NotCalm);
+        }
+        let now = host.clock().ok_or(RestRefusal::GameRefused)?;
+        let hours = rest::hours(&self.options, now, target)?;
+        let level = if self.options.rest_effect_enabled {
+            self.catalog.get(&id).map_or(0, |p| p.rest_level())
+        } else {
+            0
+        };
+        Ok((hours, level))
+    }
+
+    /// Rest or wait at a home the player owns or rents: the game moves the clock forward, then
+    /// gives the recovery effect of the house. Costs nothing; the monthly bills of a month end
+    /// it crosses are run once by the normal tick, right after. Returns the hours skipped.
+    pub fn rest(&mut self, host: &mut dyn Host, target: RestTarget) -> Result<u32, RestRefusal> {
+        if self.frozen {
+            return Err(RestRefusal::Off);
+        }
+        let (hours, level) = match self.plan_rest(host, target) {
+            Ok(x) => x,
+            Err(r) => {
+                self.say(host, Msg::RestRefused(r));
+                return Err(r);
+            }
+        };
+        if !host.skip_time(hours) {
+            self.say(host, Msg::RestRefused(RestRefusal::GameRefused));
+            return Err(RestRefusal::GameRefused);
+        }
+        let rested = level > 0 && host.apply_rest(level);
+        self.say(
+            host,
+            Msg::Rested {
+                hours,
+                level: if rested { level } else { 0 },
+            },
+        );
+        if level > 0 && !rested {
+            self.say(host, Msg::RestNoEffect);
+        }
+        self.tick(host);
+        Ok(hours)
+    }
+
     /// Save the game from one of the player's own properties.
     pub fn save_game(&mut self, host: &mut dyn Host) -> bool {
         let here = self.property_here(host);
@@ -748,6 +838,10 @@ pub mod tests {
         pub file_at_enter: Option<String>,
         /// Every vehicle move the mod asked for: (key, target, done).
         pub moves: Vec<(u32, [f32; 3], bool)>,
+        pub refuse_skip: bool,
+        pub refuse_rest: bool,
+        /// Every rest effect given (level).
+        pub rests: Vec<u8>,
     }
 
     impl FakeHost {
@@ -761,6 +855,9 @@ pub mod tests {
                 watch_file: None,
                 file_at_enter: None,
                 moves: Vec::new(),
+                refuse_skip: false,
+                refuse_rest: false,
+                rests: Vec::new(),
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
                 minutes: 22 * 60,
@@ -883,6 +980,19 @@ pub mod tests {
             }
             self.moves.push((key, to, done));
             done
+        }
+        fn skip_time(&mut self, hours_forward: u32) -> bool {
+            !self.refuse_skip && self.add_time(hours_forward, 0)
+        }
+        fn calm(&self) -> bool {
+            self.calm
+        }
+        fn apply_rest(&mut self, level: u8) -> bool {
+            if self.refuse_rest {
+                return false;
+            }
+            self.rests.push(level);
+            true
         }
     }
 
@@ -1014,6 +1124,198 @@ pub mod tests {
         assert!(
             !c.sleep_until(&mut h, (7, 0), false),
             "away from every property"
+        );
+    }
+
+    fn at_night(h: &mut FakeHost, y: i32, m: u32, d: u32) {
+        h.date = GameDate::new(y, m, d).unwrap();
+        h.minutes = 22 * 60;
+    }
+
+    #[test]
+    fn resting_at_home_moves_the_clock_and_gives_the_house_level() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        at_door(&c, &mut h, "loft_01");
+        h.minutes = 22 * 60 + 30;
+        let money = h.money;
+        assert_eq!(c.rest(&mut h, RestTarget::Until(6)), Ok(8));
+        assert_eq!((h.minutes, h.date.day), (6 * 60 + 30, 11));
+        assert_eq!(h.rests, vec![1], "a cheap loft rests at level 1");
+        assert_eq!(h.money, money, "resting costs nothing");
+        assert!(
+            h.notes.iter().any(|n| n.contains("rested for 8 h")),
+            "{:?}",
+            h.notes
+        );
+        assert_eq!(c.rest(&mut h, RestTarget::Hours(3)), Ok(3), "no cooldown");
+        assert_eq!(h.minutes, 9 * 60 + 30);
+    }
+
+    #[test]
+    fn a_rented_home_counts_inside_by_bounds_or_by_interior() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.buy(&mut h, "villa_07", Payment::Cash).unwrap();
+        h.position = [-285.0, 435.0, 65.0]; // inside the made-up box, away from the entrance
+        assert_eq!(c.home_here(&mut h).as_deref(), Some("villa_07"));
+        assert_eq!(c.rest(&mut h, RestTarget::Hours(1)), Ok(1));
+        assert_eq!(h.rests, vec![3], "an expensive villa rests at level 3");
+        c.rent(&mut h, "penthouse_02").unwrap();
+        h.position = [5000.0, 5000.0, 0.0];
+        assert_eq!(c.home_here(&mut h), None);
+        h.interior = Some("sample_penthouse_room".into());
+        assert_eq!(c.home_here(&mut h).as_deref(), Some("penthouse_02"));
+        h.interior = None;
+        h.position = c.property("penthouse_02").unwrap().door.unwrap();
+        assert_eq!(
+            c.home_here(&mut h).as_deref(),
+            Some("penthouse_02"),
+            "the door spot"
+        );
+        h.position = [f32::NAN, 0.0, 0.0];
+        assert_eq!(c.home_here(&mut h), None);
+    }
+
+    #[test]
+    fn rest_is_refused_away_from_home_while_viewing_when_not_calm_or_switched_off() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        at_door(&c, &mut h, "loft_01");
+        let clock = (h.date, h.minutes);
+        assert_eq!(
+            c.rest(&mut h, RestTarget::Hours(1)),
+            Err(RestRefusal::NotAtHome),
+            "not held"
+        );
+        assert!(h.notes.last().unwrap().contains("own or rent"));
+        c.view(&mut h, "loft_01").unwrap();
+        assert_eq!(
+            c.rest(&mut h, RestTarget::Hours(1)),
+            Err(RestRefusal::Viewing)
+        );
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        h.calm = false;
+        assert_eq!(
+            c.rest(&mut h, RestTarget::Hours(1)),
+            Err(RestRefusal::NotCalm)
+        );
+        assert!(h.notes.last().unwrap().contains("wanted"));
+        h.calm = true;
+        assert_eq!(
+            c.rest(&mut h, RestTarget::Hours(13)),
+            Err(RestRefusal::TooLong { max_hours: 12 })
+        );
+        assert_eq!(
+            c.rest(&mut h, RestTarget::Hours(24 * 40)),
+            Err(RestRefusal::TooLong { max_hours: 12 }),
+            "several months at once are impossible"
+        );
+        c.options.time_skip_enabled = false;
+        assert_eq!(c.rest(&mut h, RestTarget::Hours(1)), Err(RestRefusal::Off));
+        assert_eq!((h.date, h.minutes), clock, "the clock never moved");
+        assert!(h.rests.is_empty());
+    }
+
+    #[test]
+    fn a_refused_skip_changes_nothing_and_a_refused_effect_still_passes_time() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.tick(&mut h);
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        at_door(&c, &mut h, "loft_01");
+        let (state, clock, money) = (c.state.clone(), (h.date, h.minutes), h.money);
+        h.refuse_skip = true;
+        assert_eq!(
+            c.rest(&mut h, RestTarget::Until(6)),
+            Err(RestRefusal::GameRefused)
+        );
+        assert_eq!(
+            (&c.state, (h.date, h.minutes), h.money),
+            (&state, clock, money)
+        );
+        assert!(h.rests.is_empty());
+        assert!(h.notes.last().unwrap().contains("did not let time pass"));
+        h.refuse_skip = false;
+        h.refuse_rest = true;
+        assert_eq!(c.rest(&mut h, RestTarget::Hours(2)), Ok(2));
+        assert!(h.notes.last().unwrap().contains("had no effect"));
+        h.refuse_rest = false;
+        c.options.rest_effect_enabled = false;
+        assert_eq!(c.rest(&mut h, RestTarget::Hours(2)), Ok(2));
+        assert!(h.rests.is_empty(), "no effect asked for");
+        assert!(h.notes.last().unwrap().contains("2 h passed"));
+    }
+
+    #[test]
+    fn a_house_with_rest_zero_gives_no_effect() {
+        let mut c = controller(None);
+        let text = catalog::SAMPLE.replace(
+            "interior sample_loft_room\nusable yes\n",
+            "interior sample_loft_room\nusable yes\nrest 0\n",
+        );
+        c.catalog = catalog::parse(&text).0;
+        let mut h = FakeHost::new();
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        at_door(&c, &mut h, "loft_01");
+        assert_eq!(c.rest(&mut h, RestTarget::Hours(1)), Ok(1));
+        assert!(h.rests.is_empty());
+    }
+
+    #[test]
+    fn a_rest_over_a_month_end_bills_that_month_exactly_once() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.options.events = crate::core::options::EventSwitches::NONE;
+        at_night(&mut h, 2026, 5, 31);
+        c.tick(&mut h);
+        c.rent(&mut h, "loft_01").unwrap();
+        let rent = c.state.lease("loft_01").unwrap().rent;
+        at_door(&c, &mut h, "loft_01");
+        let money = h.money;
+        assert_eq!(c.rest(&mut h, RestTarget::Until(6)), Ok(8));
+        assert_eq!((h.date.month, h.date.day), (6, 1));
+        assert_eq!(money - h.money, rent, "June's rent, once");
+        assert_eq!(
+            c.state.last_month,
+            Some(GameDate::new(2026, 6, 1).unwrap().month_index())
+        );
+        c.tick(&mut h);
+        assert_eq!(money - h.money, rent, "the next tick bills nothing more");
+        assert_eq!(c.rest(&mut h, RestTarget::Hours(6)), Ok(6));
+        assert_eq!(
+            money - h.money,
+            rent,
+            "a rest inside the month bills nothing"
+        );
+    }
+
+    #[test]
+    fn resting_in_arrears_is_allowed_and_the_month_it_crosses_can_evict() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.options.events = crate::core::options::EventSwitches::NONE;
+        c.tick(&mut h);
+        c.rent(&mut h, "loft_01").unwrap();
+        h.refuse_charge = true;
+        for m in 6..=8 {
+            h.date = GameDate::new(2026, m, 10).unwrap();
+            c.tick(&mut h);
+        }
+        assert_eq!(c.state.lease("loft_01").unwrap().arrears, 3);
+        at_night(&mut h, 2026, 8, 31);
+        at_door(&c, &mut h, "loft_01");
+        assert_eq!(c.rest(&mut h, RestTarget::Hours(1)), Ok(1), "in arrears");
+        assert!(c.state.lease("loft_01").is_some());
+        assert_eq!(c.rest(&mut h, RestTarget::Until(6)), Ok(7));
+        assert!(
+            c.state.lease("loft_01").is_none(),
+            "September's miss evicts"
+        );
+        assert!(
+            h.notes.iter().any(|n| n.contains("evicted")),
+            "{:?}",
+            h.notes
+        );
+        assert_eq!(
+            c.rest(&mut h, RestTarget::Hours(1)),
+            Err(RestRefusal::NotAtHome),
+            "no home any more"
         );
     }
 

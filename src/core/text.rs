@@ -1,5 +1,6 @@
 //! Every sentence the mod shows, in English and German.
 
+use super::rest::RestRefusal;
 use super::skip::SkipRefusal;
 use super::state::Refusal;
 
@@ -109,6 +110,14 @@ pub enum Msg {
         minutes: u32,
     },
     SkipRefused(SkipRefusal),
+    /// A rest or wait at home; `level` is the recovery given (0: none).
+    Rested {
+        hours: u32,
+        level: u8,
+    },
+    RestRefused(RestRefusal),
+    /// The clock moved but the game could not give the recovery effect.
+    RestNoEffect,
     Saved,
     SaveFailed,
     NotAtAProperty,
@@ -199,6 +208,16 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
             format!("Du hast {hours} Std. {minutes} Min. geschlafen."),
         ),
         Msg::SkipRefused(r) => skip_refusal(de, r),
+        Msg::Rested { hours, level: 0 } => pick(format!("{hours} h passed."), format!("{hours} Std. sind vergangen.")),
+        Msg::Rested { hours, level } => pick(
+            format!("You rested for {hours} h (recovery {level} of 3)."),
+            format!("Du hast {hours} Std. ausgeruht (Erholung {level} von 3)."),
+        ),
+        Msg::RestRefused(r) => rest_refusal(de, r),
+        Msg::RestNoEffect => pick(
+            "Time passed, but resting had no effect right now.".into(),
+            "Die Zeit ist vergangen, aber das Ausruhen hat gerade nichts bewirkt.".into(),
+        ),
         Msg::Saved => pick("Game saved.".into(), "Spiel gespeichert.".into()),
         Msg::SaveFailed => pick("Saving was not possible right now.".into(), "Speichern war gerade nicht möglich.".into()),
         Msg::NotAtAProperty => pick("You are not at one of your properties.".into(), "Du bist an keiner deiner Immobilien.".into()),
@@ -298,6 +317,44 @@ fn refusal(de: bool, r: &Refusal) -> String {
         Refusal::DoorFailed => pick(
             "Going in or out is not possible right now.".into(),
             "Hinein- oder Hinausgehen ist gerade nicht möglich.".into(),
+        ),
+    }
+}
+
+fn rest_refusal(de: bool, r: &RestRefusal) -> String {
+    let pick = |en: String, d: String| if de { d } else { en };
+    match r {
+        RestRefusal::Off => pick(
+            "Resting is switched off in the options.".into(),
+            "Ausruhen ist in den Optionen ausgeschaltet.".into(),
+        ),
+        RestRefusal::NotAtHome => pick(
+            "You can only rest at a home you own or rent.".into(),
+            "Ausruhen geht nur in einem Zuhause, das dir gehört oder das du mietest.".into(),
+        ),
+        RestRefusal::Viewing => pick(
+            "Not during a viewing.".into(),
+            "Nicht während einer Besichtigung.".into(),
+        ),
+        RestRefusal::NotCalm => pick(
+            "Not now: you are wanted or in a fight.".into(),
+            "Jetzt nicht: du wirst gesucht oder bist in einem Kampf.".into(),
+        ),
+        RestRefusal::TooLong { max_hours } => pick(
+            format!("That is longer than {max_hours} hours."),
+            format!("Das ist länger als {max_hours} Stunden."),
+        ),
+        RestRefusal::AlreadyThere => pick(
+            "It is that time already.".into(),
+            "Es ist schon diese Uhrzeit.".into(),
+        ),
+        RestRefusal::BadTarget => pick(
+            "That is not a time to rest until.".into(),
+            "Bis dahin kann man nicht ausruhen.".into(),
+        ),
+        RestRefusal::GameRefused => pick(
+            "The game did not let time pass right now.".into(),
+            "Das Spiel hat die Zeit gerade nicht vorgestellt.".into(),
         ),
     }
 }
@@ -414,6 +471,17 @@ mod tests {
             },
             Msg::SkipRefused(SkipRefusal::TooSoon(5)),
             Msg::SkipRefused(SkipRefusal::NotCalm),
+            Msg::Rested { hours: 8, level: 2 },
+            Msg::Rested { hours: 3, level: 0 },
+            Msg::RestRefused(RestRefusal::Off),
+            Msg::RestRefused(RestRefusal::NotAtHome),
+            Msg::RestRefused(RestRefusal::Viewing),
+            Msg::RestRefused(RestRefusal::NotCalm),
+            Msg::RestRefused(RestRefusal::TooLong { max_hours: 12 }),
+            Msg::RestRefused(RestRefusal::AlreadyThere),
+            Msg::RestRefused(RestRefusal::BadTarget),
+            Msg::RestRefused(RestRefusal::GameRefused),
+            Msg::RestNoEffect,
             Msg::Saved,
             Msg::SaveFailed,
             Msg::NotAtAProperty,

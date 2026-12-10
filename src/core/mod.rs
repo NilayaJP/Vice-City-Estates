@@ -17,6 +17,7 @@ pub mod menu;
 pub mod options;
 pub mod parking;
 pub mod persist;
+pub mod rest;
 pub mod skip;
 pub mod state;
 pub mod text;
