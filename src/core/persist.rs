@@ -51,7 +51,7 @@ pub fn to_text(state: &State) -> String {
             o.condition,
             u8::from(o.insured),
             o.arrears,
-            o.rent
+            o.tenant_rent
         ));
     }
     for h in &state.history {
@@ -139,7 +139,7 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
                     insured: *insured == "1",
                     loan,
                     arrears: u32::try_from(num(arrears)?).map_err(|_| bad("bad arrears"))?,
-                    rent: num(rent)?,
+                    tenant_rent: num(rent)?,
                 });
             }
             ["history", month, income, expense] => state.history.push(MonthSummary {

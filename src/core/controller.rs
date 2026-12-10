@@ -377,7 +377,7 @@ impl Controller {
         let mut changed = before != self.state.last_month;
         for bill in bills {
             let paid = match bill.kind {
-                BillKind::Rent => host.credit(bill.amount),
+                BillKind::TenantIncome => host.credit(bill.amount),
                 _ => host.charge(bill.amount),
             };
             let name = self.name(&bill.id);

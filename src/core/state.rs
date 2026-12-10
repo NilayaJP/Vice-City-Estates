@@ -28,8 +28,8 @@ pub struct Owned {
     pub loan: Option<Loan>,
     /// Missed payments in a row.
     pub arrears: u32,
-    /// Monthly rent from a tenant (0: none).
-    pub rent: i64,
+    /// Monthly income from an NPC tenant (0: none). Not the rent the player pays for a lease.
+    pub tenant_rent: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,11 +119,11 @@ pub enum BillKind {
     Running,
     /// A loan instalment.
     Loan,
-    /// Rent coming in.
-    Rent,
+    /// Income from an NPC tenant coming in.
+    TenantIncome,
 }
 
-/// One monthly item for the game side: charge `amount` (credit for rent), then `settle`.
+/// One monthly item for the game side: charge `amount` (credit for tenant income), then `settle`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bill {
     pub month: i64,
@@ -277,7 +277,7 @@ impl State {
             insured: true,
             loan: purchase.loan,
             arrears: 0,
-            rent: 0,
+            tenant_rent: 0,
         });
     }
 
@@ -381,13 +381,13 @@ impl State {
         if o.condition < 600 {
             return Err(Refusal::TooRunDownForTenant);
         }
-        o.rent = p.base_price * 35 / 10_000;
-        Ok(o.rent)
+        o.tenant_rent = p.base_price * 35 / 10_000;
+        Ok(o.tenant_rent)
     }
 
     pub fn end_tenancy(&mut self, id: &str) {
         if let Some(o) = self.owned_mut(id) {
-            o.rent = 0;
+            o.tenant_rent = 0;
         }
     }
 
@@ -445,12 +445,12 @@ impl State {
                         amount: loan.due(),
                     });
                 }
-                if o.rent > 0 {
+                if o.tenant_rent > 0 {
                     bills.push(Bill {
                         month,
                         id: o.id.clone(),
-                        kind: BillKind::Rent,
-                        amount: o.rent,
+                        kind: BillKind::TenantIncome,
+                        amount: o.tenant_rent,
                     });
                 }
             }
@@ -479,7 +479,7 @@ impl State {
     /// The game side reports what happened to a bill.
     pub fn settle(&mut self, bill: &Bill, paid: bool) -> Settled {
         match bill.kind {
-            BillKind::Rent => {
+            BillKind::TenantIncome => {
                 self.summary(bill.month).income += bill.amount;
                 return Settled::Booked;
             }
@@ -706,7 +706,7 @@ mod tests {
         buy(&mut s, &c, &o, "bungalow_03", Payment::Cash);
         assert_eq!(s.let_to_tenant(&c, "bungalow_03"), Ok(4_375));
         s.end_tenancy("bungalow_03");
-        assert_eq!(s.owned("bungalow_03").unwrap().rent, 0);
+        assert_eq!(s.owned("bungalow_03").unwrap().tenant_rent, 0);
     }
 
     fn date(y: i32, m: u32) -> GameDate {
@@ -752,7 +752,7 @@ mod tests {
         assert_eq!(
             bills
                 .iter()
-                .find(|b| b.kind == BillKind::Rent)
+                .find(|b| b.kind == BillKind::TenantIncome)
                 .unwrap()
                 .amount,
             4_375

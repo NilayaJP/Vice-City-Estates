@@ -218,12 +218,15 @@ impl Menu {
                         Next::Go(Page::Upgrades(id.clone())),
                     ));
                     items.push((tr(l, "Renovate", "Renovieren"), Next::Renovate(id.clone())));
-                    if o.rent > 0 {
+                    if o.tenant_rent > 0 {
                         items.push((
                             tr(
                                 l,
-                                &format!("End the tenancy (rent {})", dollars(o.rent)),
-                                &format!("Mietverhältnis beenden (Miete {})", dollars(o.rent)),
+                                &format!("End the tenancy (rent {})", dollars(o.tenant_rent)),
+                                &format!(
+                                    "Mietverhältnis beenden (Miete {})",
+                                    dollars(o.tenant_rent)
+                                ),
                             ),
                             Next::EndTenancy(id.clone()),
                         ));
@@ -490,7 +493,7 @@ mod tests {
             .any(|t| t == &"alarm_pro [x]"));
         m.press(Key::Back, &mut c, &mut h);
         select(&mut m, &mut c, &mut h, "Find a tenant");
-        assert!(c.state.owned("loft_01").unwrap().rent > 0);
+        assert!(c.state.owned("loft_01").unwrap().tenant_rent > 0);
         assert!(texts(&m.screen(&c, &mut h))
             .iter()
             .any(|t| t.contains("End the tenancy")));
