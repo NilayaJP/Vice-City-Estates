@@ -338,7 +338,7 @@ pub(crate) mod tests {
             FakeGame {
                 have: COMMANDS
                     .iter()
-                    .chain([crate::run2::ENTITY_COORDS, COLLISION_B].iter())
+                    .chain([crate::run2::ENTITY_COORDS, COLLISION_B, run4::IN_VEHICLE].iter())
                     .map(|s| s.to_string())
                     .collect(),
                 pos: [0.0; 3],
@@ -395,6 +395,10 @@ pub(crate) mod tests {
                 crate::run2::PLAYER_PED => r.0[..2].copy_from_slice(&PED.0),
                 run4::PLAYER_VEHICLE if self.seated => r.0[..2].copy_from_slice(&CAR.0),
                 run4::PLAYER_VEHICLE => {}
+                // an explicit answer wins; otherwise the player sits in the car when seated
+                run4::IN_VEHICLE if !self.answers.contains_key(name) => {
+                    r.0[0] = u64::from(self.seated && a.get(2) == Some(&CAR.0[0]));
+                }
                 crate::run2::ENTITY_COORDS => r.0[..2].copy_from_slice(&vec3_cells(self.pos)),
                 GROUND_Z => {
                     let found = self.ground_from.is_some_and(|t| self.now >= t);
@@ -649,6 +653,31 @@ pub(crate) mod tests {
             .start(&mut g, [0.0; 3], Goal::Near, true, 0, &mut out)
             .is_ok());
         assert!(out[0].contains("vehicle"));
+    }
+
+    #[test]
+    fn on_foot_beside_the_last_vehicle_the_player_moves_alone() {
+        // the last vehicle stands at the player's spot, but the game says the player is not in it
+        let (mut m, mut g) = (Mover::new(), FakeGame::new());
+        g.seated = true;
+        g.answer(run4::IN_VEHICLE, &[0]);
+        let mut out = Vec::new();
+        assert!(m
+            .start(&mut g, [0.0; 3], Goal::Near, false, 0, &mut out)
+            .is_ok());
+        assert!(
+            out[0].contains("player") && !out[0].contains("vehicle"),
+            "{out:?}"
+        );
+        // without the command the player moves alone too
+        let (mut m, mut g) = (Mover::new(), FakeGame::new());
+        g.seated = true;
+        g.have.remove(run4::IN_VEHICLE);
+        let mut out = Vec::new();
+        assert!(m
+            .start(&mut g, [0.0; 3], Goal::Near, true, 0, &mut out)
+            .is_ok());
+        assert!(out[0].contains("player"), "{out:?}");
     }
 
     #[test]

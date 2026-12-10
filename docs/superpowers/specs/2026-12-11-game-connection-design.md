@@ -75,6 +75,7 @@ Status: built by an agent while the owner was away (2026-12-11); written and uni
 ## Risks and safeguards
 
 - Keys typed into another program: ignored unless the game's window is in front (above).
+- The wrong thing moved: the last-vehicle command also returns a parked car, so a vehicle is moved only when `IS_PED_IN_VEHICLE` says the player sits in it and it is near (live bug: on foot beside the car, the car was teleported away); without that command the player is always moved alone.
 - A move cut short (error, death, vehicle change): stopped, focus cleared, counted as failed; the core undoes or refunds as for any failed move.
 - A move that lands wrong: the way back runs once; if that fails too, the log says the player could not be put back and nothing more is tried.
 - A stale interior record (pool cache up to 2 s old): furnishing re-reads the slot just before the command.

@@ -33,7 +33,7 @@ pub const CLOCK_YEAR: &str = "GET_CLOCK_YEAR";
 /// (ped) -> wanted level.
 pub const WANTED: &str = "GET_PED_WANTED_LEVEL";
 /// (ped, vehicle) -> whether the ped sits in that vehicle now.
-pub const IN_VEHICLE: &str = "IS_PED_IN_VEHICLE";
+pub const IN_VEHICLE: &str = run4::IN_VEHICLE;
 /// (entity) -> interior handle, 0 outdoors.
 pub const INTERIOR_OF: &str = "GET_INTERIOR_FROM_ENTITY";
 /// (interior handle, set key).

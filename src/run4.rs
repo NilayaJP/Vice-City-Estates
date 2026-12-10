@@ -20,6 +20,9 @@ use crate::natives::{Args, Handle};
 use crate::run2::{Game, ENTITY_COORDS, PLAYER_PED};
 
 pub const PLAYER_VEHICLE: &str = "GET_PLAYER_VEHICLE";
+/// (ped, vehicle, at get-in) -> whether the ped sits in that vehicle now (optional: without it
+/// a teleport always moves the player).
+pub const IN_VEHICLE: &str = "IS_PED_IN_VEHICLE";
 pub const SET_COORDS: &str = "SET_ENTITY_COORDS";
 pub const SET_ROTATION: &str = "SET_ENTITY_ROTATION";
 pub const GET_ROTATION: &str = "GET_ENTITY_ROTATION";
@@ -32,8 +35,9 @@ pub const GROUND_Z: &str = "GET_GROUND_Z_FOR_3D_COORD";
 pub const UI_CLEAR: &str = "UI_CLEAR_KIND";
 pub const SET_OWNED: &str = "SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER";
 
-pub const ALL_COMMANDS: [&str; 12] = [
+pub const ALL_COMMANDS: [&str; 13] = [
     PLAYER_VEHICLE,
+    IN_VEHICLE,
     SET_COORDS,
     SET_ROTATION,
     GET_ROTATION,
@@ -469,12 +473,23 @@ fn rotation(game: &mut dyn Game, h: Handle) -> Option<[f32; 3]> {
     game.call(GET_ROTATION, &args, 2).map(|r| r.vec3())
 }
 
-/// The player's vehicle if they seem to sit in it (it is the last vehicle too, so it must be near).
+/// The player's vehicle only if the game says the player sits in it ([`IN_VEHICLE`]) and it is
+/// near. The command also returns the last vehicle, so nearness alone is not enough: a player on
+/// foot beside the parked car had the car teleported away (live). Without [`IN_VEHICLE`] the
+/// answer is `None`: the player is moved, never a vehicle.
 fn seated_vehicle(game: &mut dyn Game, ped: Handle) -> Option<Handle> {
+    if !game.available(IN_VEHICLE) {
+        return None;
+    }
     let vehicle = game
         .call(PLAYER_VEHICLE, &Args::new(), 2)
         .map(|r| r.handle())
         .filter(|h| *h != Handle::default())?;
+    let mut a = Args::new();
+    a.handle(ped).handle(vehicle).bool(false);
+    if !game.call(IN_VEHICLE, &a, 1).is_some_and(|r| r.bool()) {
+        return None;
+    }
     let (a, b) = (coords(game, ped)?, coords(game, vehicle)?);
     (distance(a, b) <= SEATED_RADIUS).then_some(vehicle)
 }
@@ -619,6 +634,9 @@ mod tests {
         probes: u32,
         missing: Vec<&'static str>,
         no_car: bool,
+        /// The player stands beside the last vehicle instead of sitting in it.
+        on_foot: bool,
+        in_vehicle_args: Vec<u64>,
         set_to: Option<[f32; 3]>,
         coords_args: Vec<u64>,
         /// The game places things this much higher than asked.
@@ -672,6 +690,10 @@ mod tests {
                     if !self.no_car {
                         r.0[0] = 22;
                     }
+                }
+                IN_VEHICLE => {
+                    self.in_vehicle_args = c.to_vec();
+                    r.0[0] = u64::from(!self.on_foot && c[2] == 22);
                 }
                 ENTITY_COORDS => return Some(pack(self.positions[&c[0]])),
                 GET_ROTATION => return Some(pack(self.rotation)),
@@ -772,6 +794,32 @@ mod tests {
         );
         game.no_car = true;
         assert!(run(&mut plan, &mut game, Some(Action::Mark), 0)[0].starts_with("MARK player"));
+    }
+
+    #[test]
+    fn on_foot_beside_the_last_vehicle_the_player_is_moved_not_the_vehicle() {
+        // the live bug: standing next to the parked car (2 m) had the car teleported away
+        let mut game = Fake::new();
+        game.on_foot = true;
+        assert_eq!(mover(&mut game), Some((Handle([11, 0]), false)));
+        let mut plan = Plan::new();
+        run(&mut plan, &mut game, Some(Action::Mark), 0);
+        game.positions.insert(11, [5000.0, 5000.0, 40.0]);
+        let out = run(&mut plan, &mut game, Some(Action::Back), 1000);
+        assert!(
+            out[0].starts_with("TELEPORT start: moving the player"),
+            "{out:?}"
+        );
+        // seated: the vehicle; the question carries the ped, the vehicle and a false flag
+        let mut game = Fake::new();
+        assert_eq!(mover(&mut game), Some((CAR, true)));
+        assert_eq!(game.in_vehicle_args, vec![11, 0, 22, 0, 0]);
+        // without the command the player is moved, never a vehicle
+        let mut game = Fake::new();
+        game.missing = vec![IN_VEHICLE];
+        assert_eq!(mover(&mut game), Some((Handle([11, 0]), false)));
+        let out = run(&mut Plan::new(), &mut game, Some(Action::OwnVehicle), 0);
+        assert!(out[0].contains("does not sit in a vehicle"), "{out:?}");
     }
 
     #[test]
