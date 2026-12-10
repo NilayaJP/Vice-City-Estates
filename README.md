@@ -3,14 +3,36 @@
 # Vice City Estates
 
 A real-estate mod for the single-player game: buy, move into, furnish, upgrade, rent out and sell properties, each with a gameplay use (save, skip time, garage, storage, fast travel, rest, visitors).
+Status: **early development.** The game-independent logic of the first round (viewing, buying, renting, bills, eviction, events, save file, menu pages) is written and tested. The game side that carries it out (entering and leaving interiors, moving vehicles, paying) is still being found out with read-only probes; until it exists the mod does not change the game.
 
-Status: **planning**. The code so far is a measurement probe (`src/`, `cargo test`): it finds a game function by byte pattern, hooks it and logs timing, and it can find script commands in the game's code by id and call them in supervised experiments (read, skip an hour, autosave, cash, teleport, on-screen notices, vehicle). The rules of the mod (`src/core/`: catalog, economy, state, events, menu model, texts) are plain Rust with unit tests and do not need the game; they now include the first-round rules (viewing a house from inside, buying or renting, parking zones, three months of grace then eviction with a forced-sale payout for owners, and three mild events), still to be wired to the game. The patterns and ids stay in a private file (`estates.private.ini`, git-ignored). No gameplay yet. The design document is kept locally (German) and is not part of this repository.
+## What the first round does
+- **Viewing.** Look at any property from the inside for free, as often as you like, and buy or rent from inside it.
+- **Buy or rent.** Buying can be financed with a loan. Renting costs a monthly rent that includes the running costs, plus a deposit of two months that is refunded minus any arrears.
+- **Patient eviction.** Three missed months are tolerated, the fourth loses the home. An owner is not wiped out: the property is sold at market value and the rest after loan and fees is paid out. A renter loses the deposit that covers the arrears.
+- **Parking.** Each property has parking zones (outdoor and garage). Cars stay where they are; the mod counts the registered vehicles per zone and warns when a zone is full.
+- **Events.** Burglary (cash and damage, reduced by alarm and insurance), weather damage (season and coast) and neighbour complaints. Raids and gang attacks exist but are off by default.
+- **Save file.** A small versioned text file next to the game save; a newer file is never overwritten and a broken one is moved aside.
 
-## How it will run
-The mod is a self-contained DLL (or ASI) for the `mods\` folder. It is loaded by the community larp mod loader (`xinput1_4.dll` proxy by Koscheiles, used unchanged), which loads every DLL and ASI file of the mods folders and gives mods no API. So the mod brings its own runtime layer: byte-pattern search, hooks, script commands by hash and a small menu. It keeps its own save file next to the game save and never writes the original save. Removing the mod loses no data.
+Later rounds: save, time skip, fast travel, rest, furnishing, storage, phone app.
+
+Design and plan: [`docs/superpowers/specs/2026-12-10-first-round-design.md`](docs/superpowers/specs/2026-12-10-first-round-design.md), [`docs/superpowers/plans/2026-12-10-first-round-logic.md`](docs/superpowers/plans/2026-12-10-first-round-logic.md). The long-term design document is in [`docs/Designdokument-de.md`](docs/Designdokument-de.md) (German).
+
+## How it runs
+The mod is a self-contained Rust DLL (no dependencies) for the `mods\` folder. It is loaded by the community larp mod loader (`xinput1_4.dll` proxy by Koscheiles, used unchanged). Everything the mod needs from the game is found at run time by byte patterns and hashes; the values that identify the game build live in a private settings file that is not part of this repository.
+
+The code is split in two:
+- `src/core/`: pure logic (state, economy, events, parking, menu, save file) behind a `Host` trait. It has no game access and is tested with a fake host.
+- the rest of `src/`: probes and the game-side host that will implement `Host` (script command calls, memory reads, a read-only query channel used for investigation).
+
+## Build and test
+```
+cargo test
+cargo build --release   # target/release/estates.dll
+```
+Tests never start the game.
 
 ## Ground rules
-- No game files, assets, offsets or data tables in this repository. Everything the mod needs from the game is found at run time (patterns, hashes) by the loader.
+- No game files, assets, offsets or data tables in this repository. Everything the mod needs from the game is found at run time.
 - Only original code, original data files and original text.
 - The mod must work with the unmodified loader on stock larp. It may use extra help from our port's own mod API when that is present, but never requires it.
 
