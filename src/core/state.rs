@@ -539,8 +539,8 @@ impl State {
             return Vec::new();
         };
         if now < last {
-            // the clock went back (an older save): do not bill twice
-            self.last_month = Some(now);
+            // the clock went back (an older save or a bad read): bill nothing and keep the last
+            // month, so a later good date cannot trigger a long catch-up
             return Vec::new();
         }
         let mut bills = Vec::new();
@@ -975,7 +975,25 @@ mod tests {
             s.advance(&c, &o, date(2026, 6)).is_empty(),
             "an older date does not bill again"
         );
-        assert_eq!(s.last_month, Some(date(2026, 6).month_index()));
+        assert_eq!(
+            s.last_month,
+            Some(date(2026, 7).month_index()),
+            "an older date does not move the clock back"
+        );
+    }
+
+    #[test]
+    fn a_backwards_tick_does_not_cause_a_later_catch_up() {
+        let (c, o, mut s) = world();
+        buy(&mut s, &c, &o, "loft_01", Payment::Cash);
+        s.last_month = Some(100);
+        assert!(s
+            .advance(&c, &o, GameDate::from_month_index(40, 10))
+            .is_empty());
+        assert_eq!(s.last_month, Some(100));
+        let bills = s.advance(&c, &o, GameDate::from_month_index(101, 10));
+        assert!(!bills.is_empty());
+        assert!(bills.iter().all(|b| b.month == 101), "{bills:?}");
     }
 
     #[test]
