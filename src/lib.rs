@@ -20,6 +20,7 @@ mod gate;
 #[allow(dead_code)] // not wired to the game yet: tested offline first
 mod gfx;
 mod inventory;
+mod livetest;
 #[allow(dead_code)] // not wired to the game yet: tested offline first
 mod menu_view;
 #[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
@@ -187,6 +188,7 @@ fn run() {
         log.line(&format!("config: {n}"));
     }
     let estates_on = estates_settings.enabled;
+    let wallet_limit = estates_settings.wallet_limit;
     if !estates_on && !cfg.estates.is_empty() {
         log.line("[estates] estates_enabled is off: the estates feature does nothing");
     }
@@ -265,6 +267,12 @@ fn run() {
         if purse.is_some() {
             log.line("run3: loaded, its keys are off the key map");
         }
+        livetest::configure(
+            vehicles::VehLayout::from_map(&cfg.layout, image.base).ok(),
+            wallet_limit,
+            livetest::regions_from(&cfg.layout, image.base),
+            image.base,
+        );
         native_game::start(
             native_game::NativeGame::new(handlers),
             purse.map(|p| Box::new(p) as Box<dyn money::Purse + Send>),
@@ -644,6 +652,9 @@ fn report(log: &mut Log, frequency: i64) {
             log.line(&line);
         }
         for line in estates::take_log() {
+            log.line(&line);
+        }
+        for line in livetest::logger_tick() {
             log.line(&line);
         }
         for (i, (vk, name)) in KEYS.iter().enumerate() {

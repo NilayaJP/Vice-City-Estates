@@ -27,6 +27,7 @@
 //!   gives up after 10 s without moving); the first `tp` remembers where the player was
 //! - `tpback`: the same way back to that spot
 //! - `note TEXT`: a marker line
+//! - `lt ...`: the live-test probes of [`crate::livetest`] (`lt help` lists them)
 
 use crate::scripts::{Layout, Mem};
 use crate::tracking::TrkLayout;
@@ -608,6 +609,7 @@ impl Query {
                     "read ADDR LEN | rva RVA LEN | q64 ADDR N | region ADDR | threads [IDX]",
                     "tlsat IDX OFF [N] | find64 V [img|map] | find32 V [img|map]",
                     "findb HEXBYTES [ALIGN] [img|map] | trk | note TEXT   (numbers in hex)",
+                    "lt help: the live-test probes (their numbers are decimal)",
                 ] {
                     out.push(format!("Q{n} {l}"));
                 }
@@ -819,6 +821,7 @@ impl Query {
                 self.pending.push_front((n, format!("findb {ascii} 1")));
             }
             "note" => out.push(format!("Q{n} NOTE {}", words[1..].join(" "))),
+            "lt" => crate::livetest::submit(n, line),
             _ => out.push(format!("Q{n} unknown command: {line} (try `help`)")),
         }
     }

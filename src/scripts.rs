@@ -344,6 +344,11 @@ impl Plan {
         std::mem::take(&mut self.query.teleports)
     }
 
+    /// The tracked vehicles of the last fleet read (for the live probes).
+    pub fn fleet_vehicles(&self) -> &[crate::fleet::Tracked] {
+        self.fleet.vehicles()
+    }
+
     pub fn step(
         &mut self,
         mem: &dyn Mem,

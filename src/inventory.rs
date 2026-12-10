@@ -139,6 +139,20 @@ impl GamePurse {
     /// Memory is read in blocks (a group, an item head) and each item definition is looked up
     /// once: the map holds many thousand items and a read must not stall the frame.
     fn stack_items(&self, inv: usize, heads: bool) -> Result<Vec<(usize, Stack)>, String> {
+        Ok(self
+            .walk(inv, heads, Some(self.item))?
+            .into_iter()
+            .map(|(item, _, s)| (item, s))
+            .collect())
+    }
+
+    /// Every stack in the item map as (item structure, item hash, stack); `only` keeps one hash.
+    fn walk(
+        &self,
+        inv: usize,
+        heads: bool,
+        only: Option<u32>,
+    ) -> Result<Vec<(usize, u32, Stack)>, String> {
         let l = &self.layout;
         let container = read::<usize>(inv + l.container)
             .filter(|p| *p != 0)
@@ -153,7 +167,7 @@ impl GamePurse {
             return Err("the item offsets lie beyond the block that is read".into());
         }
         let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
-        let mut is_cash: HashMap<usize, bool> = HashMap::new();
+        let mut hashes: HashMap<usize, Option<u32>> = HashMap::new();
         let mut out = Vec::new();
         for g in 0..count {
             let group = groups + g * l.group_size;
@@ -179,14 +193,15 @@ impl GamePurse {
                 if def == 0 {
                     continue;
                 }
-                let cash = *is_cash
+                let hash = *hashes
                     .entry(def)
-                    .or_insert_with(|| read::<u32>(def + l.def_hash) == Some(self.item));
-                if !cash {
+                    .or_insert_with(|| read::<u32>(def + l.def_hash));
+                let Some(hash) = hash.filter(|h| only.map_or(true, |w| w == *h)) else {
                     continue;
-                }
+                };
                 out.push((
                     item,
+                    hash,
                     Stack {
                         count: u64_at(&head, l.item_count) as i64,
                         head: if heads { head } else { Vec::new() },
@@ -224,6 +239,15 @@ impl Purse for GamePurse {
             total: 0,
             stacks: self.stacks(inv, false)?,
         })
+    }
+
+    fn items(&mut self) -> Result<Vec<(u32, i64)>, String> {
+        let inv = self.inventory()?;
+        Ok(self
+            .walk(inv, false, None)?
+            .into_iter()
+            .map(|(_, hash, s)| (hash, s.count))
+            .collect())
     }
 
     fn give(&mut self, n: u32) -> Result<bool, String> {

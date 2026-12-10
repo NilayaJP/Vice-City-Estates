@@ -44,6 +44,10 @@ pub trait Purse {
     fn read_counts(&mut self) -> Result<Snapshot, String> {
         self.read()
     }
+    /// Every item of the player as (item hash, count), one entry per stack (for the live probes).
+    fn items(&mut self) -> Result<Vec<(u32, i64)>, String> {
+        Err("this purse cannot list items".into())
+    }
     /// Queues `n` dollars to be added; `Ok(false)` if the game refused.
     fn give(&mut self, n: u32) -> Result<bool, String>;
     /// Queues `n` dollars to be taken; `Ok(false)` if the game refused.

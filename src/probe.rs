@@ -20,6 +20,8 @@ static DT_MIN: AtomicI64 = AtomicI64::new(i64::MAX);
 static DT_MAX: AtomicI64 = AtomicI64::new(0);
 static THREADS: [AtomicU32; MAX_THREADS] = [const { AtomicU32::new(0) }; MAX_THREADS];
 static OTHER_THREADS: AtomicU32 = AtomicU32::new(0);
+/// The QPC time of the last call from the thread in the same slot of `THREADS`.
+static SEEN_AT: [AtomicI64; MAX_THREADS] = [const { AtomicI64::new(0) }; MAX_THREADS];
 /// A call further apart than this many QPC counts is a gap (set at start: 250 ms).
 static GAP_LIMIT: AtomicI64 = AtomicI64::new(i64::MAX);
 
@@ -81,14 +83,29 @@ pub fn on_tick(now: i64, thread: u32) {
             GAP_COUNT.fetch_add(1, Relaxed);
         }
     }
-    for slot in &THREADS {
+    for (slot, seen) in THREADS.iter().zip(&SEEN_AT) {
         match slot.compare_exchange(0, thread, Relaxed, Relaxed) {
-            Ok(_) => return,
-            Err(current) if current == thread => return,
+            Ok(_) => return seen.store(now, Relaxed),
+            Err(current) if current == thread => return seen.store(now, Relaxed),
             Err(_) => {}
         }
     }
     OTHER_THREADS.fetch_add(1, Relaxed);
+}
+
+/// The threads that called the update, with the QPC time of each one's last call.
+pub fn threads_seen() -> Vec<(u32, i64)> {
+    THREADS
+        .iter()
+        .zip(&SEEN_AT)
+        .map(|(t, s)| (t.load(Relaxed), s.load(Relaxed)))
+        .filter(|(t, _)| *t != 0)
+        .collect()
+}
+
+/// Calls from threads that did not fit into the table.
+pub fn other_threads() -> u32 {
+    OTHER_THREADS.load(Relaxed)
 }
 
 /// The function that replaces the game's update stub. The stub passes its arguments on to the

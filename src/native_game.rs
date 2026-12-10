@@ -264,6 +264,14 @@ pub fn on_frame() {
             }
         }
     }
+    // the live-test probes asked through the query channel (`lt ...` lines)
+    crate::livetest::on_frame(
+        &mut active.game,
+        active.purse.as_deref_mut(),
+        active.run5.as_ref().map(|(p, _)| p.fleet_vehicles()),
+        now,
+        &mut out,
+    );
     match &mut active.purse {
         Some(purse) => active.money.step(purse.as_mut(), money, now, &mut out),
         None if money.is_some() => {
