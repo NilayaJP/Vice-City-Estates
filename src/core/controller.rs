@@ -691,8 +691,10 @@ impl Controller {
         for event in list {
             let name = self.name(event.property());
             let cost = events::cost(&event);
-            if cost > 0 {
-                let _ = host.charge(cost);
+            if cost > 0 && !host.charge(cost) {
+                // the game took no money: the event does not happen at all (no notice, no
+                // damage), rather than announcing a loss that did not take place
+                continue;
             }
             events::apply(&mut self.state, &event);
             let msg = match &event {
@@ -1399,6 +1401,47 @@ pub mod tests {
             "{:?}",
             h.notes
         );
+    }
+
+    #[test]
+    fn an_event_whose_cost_cannot_be_charged_neither_happens_nor_is_announced() {
+        let ids = ["loft_01", "bungalow_03", "boat_05", "fixer_09"];
+        let run = |refuse: bool| {
+            let (mut c, mut h) = (controller(None), FakeHost::new());
+            c.tick(&mut h);
+            for id in ids {
+                c.buy(&mut h, id, Payment::Cash).unwrap();
+            }
+            h.ctx = Context {
+                disturbance: 5,
+                ..Context::default()
+            };
+            h.refuse_charge = refuse;
+            h.notes.clear();
+            h.date = GameDate::new(2026, 8, 10).unwrap();
+            c.tick(&mut h);
+            let events = h
+                .notes
+                .iter()
+                .filter(|n| {
+                    n.contains("complained") || n.contains("Burglary") || n.contains("storm")
+                })
+                .count();
+            let conditions: Vec<u32> = ids
+                .iter()
+                .map(|id| c.state.owned(id).unwrap().condition)
+                .collect();
+            (events, conditions, c)
+        };
+        let (charged, _, _) = run(false);
+        assert!(charged > 0, "the check needs events that cost money");
+        let (refused, conditions, c) = run(true);
+        assert_eq!(refused, 0, "nothing announced");
+        let start: Vec<u32> = ids
+            .iter()
+            .map(|id| c.property(id).unwrap().condition - 3 * 2)
+            .collect();
+        assert_eq!(conditions, start, "only three months of ageing");
     }
 
     #[test]
