@@ -607,9 +607,15 @@ impl Controller {
         let before = self.state.last_month;
         let bills = self.state.advance(&self.catalog, &self.options, today);
         changed |= before != self.state.last_month;
-        for bill in bills {
+        for mut bill in bills {
             if !self.state.still_due(&bill) {
-                continue; // the property was lost earlier in this batch
+                continue; // the property (or its loan) is gone since the batch was made
+            }
+            if bill.kind == BillKind::Loan {
+                // a catch-up batch is made before any instalment is paid: charge what is due now
+                if let Some(loan) = self.state.owned(&bill.id).and_then(|o| o.loan) {
+                    bill.amount = loan.due();
+                }
             }
             let paid = match bill.kind {
                 BillKind::TenantIncome => host.credit(bill.amount),
@@ -1318,6 +1324,60 @@ pub mod tests {
             .any(|n| n.contains("The bank sold Downtown Loft")));
         c.tick(&mut h);
         assert_eq!(h.money - money, paid, "paid once");
+    }
+
+    #[test]
+    fn a_catch_up_pays_the_last_instalment_in_full_and_ends_the_loan() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.options.events = crate::core::options::EventSwitches::NONE;
+        c.tick(&mut h);
+        c.buy(
+            &mut h,
+            "loft_01",
+            Payment::Financed {
+                down: 70_000,
+                months: 120,
+            },
+        )
+        .unwrap();
+        let loan = {
+            let l = c
+                .state
+                .owned
+                .iter_mut()
+                .find(|o| o.id == "loft_01")
+                .unwrap();
+            let loan = l.loan.as_mut().unwrap();
+            loan.months_left = 2;
+            *loan
+        };
+        let mut expect = loan;
+        let first = expect.due();
+        expect.pay();
+        let last = expect.due();
+        assert_eq!(
+            last,
+            expect.left + expect.interest(),
+            "the last one pays it off"
+        );
+        let running = c
+            .state
+            .quote(&c.catalog, &c.options, "loft_01", 0)
+            .unwrap()
+            .running
+            .total();
+        let money = h.money;
+        h.date = GameDate::new(2026, 9, 10).unwrap();
+        c.tick(&mut h);
+        assert!(c.state.owned("loft_01").unwrap().loan.is_none(), "paid off");
+        assert_eq!(money - h.money, first + last + 4 * running);
+        assert!(
+            h.notes
+                .iter()
+                .any(|n| n.contains("loan on Downtown Loft is paid off")),
+            "{:?}",
+            h.notes
+        );
     }
 
     #[test]

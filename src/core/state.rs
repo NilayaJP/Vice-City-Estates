@@ -578,12 +578,20 @@ impl State {
                     });
                 }
                 if let Some(loan) = &o.loan {
-                    bills.push(Bill {
-                        month,
-                        id: o.id.clone(),
-                        kind: BillKind::Loan,
-                        amount: loan.due(),
-                    });
+                    // no more instalments than are left; the amount is today's and the game side
+                    // charges the loan's current `due()` when it gets to the bill
+                    let billed = bills
+                        .iter()
+                        .filter(|b| b.kind == BillKind::Loan && b.id == o.id)
+                        .count();
+                    if (billed as u64) < u64::from(loan.months_left) {
+                        bills.push(Bill {
+                            month,
+                            id: o.id.clone(),
+                            kind: BillKind::Loan,
+                            amount: loan.due(),
+                        });
+                    }
                 }
                 if o.tenant_rent > 0 {
                     bills.push(Bill {
@@ -632,6 +640,10 @@ impl State {
     pub fn still_due(&self, bill: &Bill) -> bool {
         match bill.kind {
             BillKind::Lease => self.lease(&bill.id).is_some(),
+            BillKind::Loan => {
+                self.owned(&bill.id).is_some_and(|o| o.loan.is_some())
+                    && !self.in_forced_sale(&bill.id)
+            }
             _ => self.owned(&bill.id).is_some() && !self.in_forced_sale(&bill.id),
         }
     }
@@ -1292,6 +1304,35 @@ mod tests {
             assert_eq!(s.settle(&c, b, false), Settled::Booked);
         }
         assert_eq!(s, before);
+    }
+
+    #[test]
+    fn a_catch_up_bills_no_more_instalments_than_are_left() {
+        let (c, o, mut s) = world();
+        s.advance(&c, &o, date(2026, 1));
+        buy(
+            &mut s,
+            &c,
+            &o,
+            "loft_01",
+            Payment::Financed {
+                down: 70_000,
+                months: 120,
+            },
+        );
+        s.owned_mut("loft_01")
+            .unwrap()
+            .loan
+            .as_mut()
+            .unwrap()
+            .months_left = 2;
+        let bills = s.advance(&c, &o, date(2026, 5));
+        let loans: Vec<&Bill> = bills.iter().filter(|b| b.kind == BillKind::Loan).collect();
+        assert_eq!(loans.len(), 2, "{bills:?}");
+        assert_eq!(
+            bills.iter().filter(|b| b.kind == BillKind::Running).count(),
+            4
+        );
     }
 
     #[test]
