@@ -15,7 +15,7 @@ Status: **early development.** The game-independent logic of the first round (vi
 - **Catalog and checker** (round 2). Only houses checked as usable on a supervised visit are offered; the rest say why not. `cargo run --example catalog_check -- FILE` checks a catalog; the format is in [`docs/catalog-format.md`](docs/catalog-format.md).
 - **Rest and wait** (round 2). At a home you own or rent: until morning, noon, evening or night, or 1, 3 or 6 hours (12 at most), with a recovery effect that grows with the house. Bills of a month end it crosses are charged once, as usual.
 
-- **Storage** (round 2). Every home you own or rent has a stash for items (slots by price, 999 per slot) and a safe for cash. Goods of a home you lose or give up are kept in custody until you claim them at any of your homes. Burglars only take the cash you carry.
+- **Storage** (round 2). Every home you own or rent has a stash for items (slots by price, 999 per slot) and a safe for cash. Goods of a home you lose or give up are kept in custody until you claim them at any of your homes. Burglars only take the cash you carry. Limit: loading an older game save after storing something can leave stash and pockets out of step; the mod warns only when the game did not confirm saving.
 - **Fast travel** (round 2). From outside, travel to the door spot of any other home you own or rent; a fare and a cooldown on the game clock can be set in the options (both off by default).
 
 Later rounds: save, furnishing, phone app.

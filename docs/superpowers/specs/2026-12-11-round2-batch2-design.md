@@ -26,7 +26,20 @@ Status: built by an agent while the owner was away (2026-12-11); every choice ma
 - `Controller::travel_targets(host)`: held homes with a door spot, with whole metres from the player.
 - Options: `fast_travel_enabled` (on), `fast_travel_cost` (0, 0 to 10,000), `fast_travel_cooldown_minutes` (0, 0 to 1440).
 - Menu: "Travel" on the main page when a held home has a door spot; page `Travel` lists "Name - N m" (just the name when the position is unknown); a trip returns to the main page, a refusal stays on the page.
-- Save file: `last_travel MINUTE` (version 3, no further bump); a bad value is dropped like a bad viewing line (it only ends a cooldown).
+- Save file: `last_travel MINUTE`; a bad value is dropped like a bad viewing line (it only ends a cooldown).
+
+### Review fixes
+
+- A fare whose refund the game refuses is kept as `refund_pending` (saved) and credited by the next tick that the game accepts; the player is told when the refund fails and when it is paid, never twice. Other money steps are not blocked meanwhile.
+- `Host::in_any_interior()` (default false): any interior the game reports also refuses a trip ("Go outside first"), besides the catalog interiors.
+- `game_save_pending`: every stash, safe or custody change sets it before the game save is asked for and a confirmed save clears it. If it is still set at the next start, the player is told once that the last storage change may not be in the game save. Nothing is repaired.
+- A stash that custody cannot take (its limits) is reported once per property ("do not fit into custody") instead of staying silent.
+- A custody claim that moves nothing gives one message ("nothing changed").
+- Save file version 4 (`refund_pending N`, `game_save_pending`); versions 1 to 3 still load.
+
+## Known limit: storage and older game saves
+
+The mod's file and the game save are separate. If the player stores or takes something and then loads an older game save, the stash and the player's pockets can disagree (an item can exist twice or be gone). The mod only warns when the game did not confirm the save after a storage change; it cannot see which game save is loaded.
 
 ## Defaults and choices
 
@@ -45,7 +58,7 @@ Status: built by an agent while the owner was away (2026-12-11); every choice ma
 - Agent's call: refusal order is off, viewing, not calm, not held, no door spot, already there, inside, cooldown, no clock, fare.
 - Agent's call: a clock earlier than the last trip (an older game save was loaded) ends the cooldown instead of stretching it; the next trip stores the new time.
 - Agent's call: with a cooldown set and no clock the trip is refused; with no cooldown it goes ahead and no trip time is stored.
-- Agent's call: a failed refund is only reported, not retried later (unlike a forced-sale payout); the amount is at most $10,000.
+- Agent's call (revised after review): the version went to 4 for the review fixes, again because an older reader refuses unknown lines. Pending refunds add up, capped at $1,000,000,000.
 - Agent's call: a free trip saves only the mod's state; a paid one also asks the game to save, like every money change.
 - Agent's call: `in_vehicle` is part of the host interface but the rules do not use it yet; travelling in a vehicle is allowed and handled by the game side.
 - Agent's call: the travel list shows every held home with a door spot, including the one the player is at (choosing it says "You are there already").
