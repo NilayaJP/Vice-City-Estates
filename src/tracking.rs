@@ -95,6 +95,8 @@ impl TrkLayout {
 }
 
 const BLOCKS: [usize; 2] = [16, 36];
+/// Words of a thread-local block looked through when the expected cell holds no table.
+const BLOCK_WORDS: usize = 0x1500 / 8;
 const MAX_TABLE: usize = 4096;
 const MAX_OWNERS: usize = 256;
 const GRAPH_DEPTH: usize = 3;
@@ -160,10 +162,25 @@ struct Handles {
 }
 
 /// Finds the handle tables in the candidate thread-local blocks (one per thread that has one).
-fn find_handles(mem: &dyn Mem, l: &TrkLayout, blocks: &[usize]) -> Vec<(usize, Handles)> {
+fn find_handles(
+    mem: &dyn Mem,
+    l: &TrkLayout,
+    blocks: &[usize],
+    anywhere: bool,
+    out: &mut Vec<String>,
+) -> Vec<(usize, Handles)> {
     let mut found: Vec<(usize, Handles)> = Vec::new();
-    for &b in blocks {
-        let Some(h) = mem.u64(b + l.g("TLS_H")).filter(|p| plausible(*p)) else {
+    // the expected cell, or (fallback) every word of the block
+    let cells: Vec<usize> = if anywhere {
+        (0..BLOCK_WORDS).map(|k| k * 8).collect()
+    } else {
+        vec![l.g("TLS_H")]
+    };
+    for (&b, &cell) in blocks
+        .iter()
+        .flat_map(|b| cells.iter().map(move |c| (b, c)))
+    {
+        let Some(h) = mem.u64(b + cell).filter(|p| plausible(*p)) else {
             continue;
         };
         let h = h as usize;
@@ -178,6 +195,11 @@ fn find_handles(mem: &dyn Mem, l: &TrkLayout, blocks: &[usize]) -> Vec<(usize, H
                 && !found.iter().any(|(x, _)| *x == h)
             {
                 let slots = slots as usize;
+                if anywhere {
+                    out.push(format!(
+                        "TRK table found by search: block {b:#x} +{cell:#x} -> {h:#x}, slots {slots:#x}, stride {stride}, cap {cap:#x}"
+                    ));
+                }
                 found.push((h, Handles { slots, stride }));
             }
         }
@@ -374,6 +396,10 @@ pub fn dump_into(
     out.push(format!("TRK image base {:#x}, heap base {heap:#x}", l.base));
 
     // the handle table
+    // this thread's own block, whole, to read the layout offline
+    if let Some(&b) = tls_blocks.first() {
+        file.copy(mem, T_TLS, b, BLOCK_WORDS * 8);
+    }
     // the first blocks are this thread's own array entries: what each holds at the table cells
     for (i, &b) in tls_blocks.iter().take(48).enumerate() {
         let cell = |off: usize| {
@@ -409,7 +435,10 @@ pub fn dump_into(
             out.push(format!("TRK block {i} {b:#x}: {}", words.join(" ")));
         }
     }
-    let handles = find_handles(mem, l, tls_blocks);
+    let mut handles = find_handles(mem, l, tls_blocks, false, out);
+    if handles.is_empty() {
+        handles = find_handles(mem, l, tls_blocks, true, out);
+    }
     out.push(format!(
         "TRK {} thread-local block candidate(s), {} handle table(s)",
         tls_blocks.len(),
