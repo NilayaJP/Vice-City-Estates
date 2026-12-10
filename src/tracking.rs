@@ -145,8 +145,9 @@ struct Handles {
     stride: usize,
 }
 
-/// Finds the handle table in one of the candidate thread-local blocks.
-fn find_handles(mem: &dyn Mem, l: &TrkLayout, blocks: &[usize]) -> Option<(usize, Handles)> {
+/// Finds the handle tables in the candidate thread-local blocks (one per thread that has one).
+fn find_handles(mem: &dyn Mem, l: &TrkLayout, blocks: &[usize]) -> Vec<(usize, Handles)> {
+    let mut found: Vec<(usize, Handles)> = Vec::new();
     for &b in blocks {
         let Some(h) = mem.u64(b + l.g("TLS_H")).filter(|p| plausible(*p)) else {
             continue;
@@ -155,18 +156,13 @@ fn find_handles(mem: &dyn Mem, l: &TrkLayout, blocks: &[usize]) -> Option<(usize
         let slots = mem.u64(h + l.g("TLS_SLOTS")).filter(|p| plausible(*p));
         let stride = mem.u32(h + l.g("TLS_STRIDE")).map(|s| s as usize);
         if let (Some(slots), Some(stride)) = (slots, stride) {
-            if (8..=256).contains(&stride) {
-                return Some((
-                    h,
-                    Handles {
-                        slots: slots as usize,
-                        stride,
-                    },
-                ));
+            if (8..=256).contains(&stride) && !found.iter().any(|(x, _)| *x == h) {
+                let slots = slots as usize;
+                found.push((h, Handles { slots, stride }));
             }
         }
     }
-    None
+    found
 }
 
 /// The object a handle stands for, by the inverse of the handle creation (see the notes): the
@@ -254,23 +250,32 @@ pub fn dump_into(
 
     // the handle table
     let handles = find_handles(mem, l, tls_blocks);
-    match &handles {
-        None => out.push("TRK handle table not found in any thread-local block candidate".into()),
-        Some((h, hd)) => {
+    out.push(format!(
+        "TRK {} thread-local block candidate(s), {} handle table(s)",
+        tls_blocks.len(),
+        handles.len()
+    ));
+    if handles.is_empty() {
+        // what the first candidates hold at the table pointer, to find the right place offline
+        for &b in tls_blocks.iter().take(8) {
+            let at = mem.u64(b + l.g("TLS_H"));
             out.push(format!(
-                "TRK handle table {h:#x}: slots {:#x} stride {}",
-                hd.slots, hd.stride
+                "TRK candidate block {b:#x}: table pointer cell = {}",
+                at.map_or("unreadable".to_owned(), |v| format!("{v:#x}"))
             ));
-            file.copy(mem, T_TLS, *h + l.g("TLS_SPAN"), l.g("TLS_SPAN_LEN"));
-            file.copy(mem, T_TLS, *h + l.g("TLS_GEN"), 4);
-            file.copy(mem, T_TLS, hd.slots, hd.stride * 16);
+            file.copy(mem, T_TLS, b + l.g("TLS_H") - 0x40, 0x100);
         }
     }
-    let resolve_h = |handle: u32| {
-        handles
-            .as_ref()
-            .and_then(|(_, hd)| resolve(mem, hd, handle))
-    };
+    for (h, hd) in &handles {
+        out.push(format!(
+            "TRK handle table {h:#x}: slots {:#x} stride {}",
+            hd.slots, hd.stride
+        ));
+        file.copy(mem, T_TLS, *h + l.g("TLS_SPAN"), l.g("TLS_SPAN_LEN"));
+        file.copy(mem, T_TLS, *h + l.g("TLS_GEN"), 4);
+        file.copy(mem, T_TLS, hd.slots, hd.stride * 16);
+    }
+    let resolve_h = |handle: u32| handles.iter().find_map(|(_, hd)| resolve(mem, hd, handle));
 
     let mut selves: Vec<usize> = Vec::new();
     for block in BLOCKS {
@@ -460,23 +465,106 @@ pub fn dump(mem: &dyn Mem, l: &TrkLayout, tls_blocks: &[usize], dir: &Path, out:
     }
 }
 
-/// The candidates for this thread's thread-local block: the first entries of the thread-local
-/// storage array of the thread environment block.
+/// The candidates for the thread-local blocks: the first entries of the thread-local storage
+/// array of every thread of this process (found through the thread environment blocks).
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn tls_blocks() -> Vec<usize> {
-    let array: usize;
+    #[repr(C)]
+    struct ThreadEntry {
+        size: u32,
+        usage: u32,
+        tid: u32,
+        owner: u32,
+        base_priority: i32,
+        delta_priority: i32,
+        flags: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+        fn Thread32First(snapshot: isize, entry: *mut ThreadEntry) -> i32;
+        fn Thread32Next(snapshot: isize, entry: *mut ThreadEntry) -> i32;
+        fn OpenThread(access: u32, inherit: i32, tid: u32) -> isize;
+        fn CloseHandle(handle: isize) -> i32;
+        fn GetCurrentProcessId() -> u32;
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationThread(
+            handle: isize,
+            class: u32,
+            info: *mut core::ffi::c_void,
+            len: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+    const SNAP_THREAD: u32 = 4;
+    const QUERY_INFORMATION: u32 = 0x40;
+    let mut blocks: Vec<usize> = Vec::new();
+    let mut take = |array: usize| {
+        for i in 0..4 {
+            if let Some(b) = crate::win::read_bytes(array + 8 * i, 8) {
+                let p = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
+                if p != 0 && !blocks.contains(&p) {
+                    blocks.push(p);
+                }
+            }
+        }
+    };
+    // this thread first
+    let own: usize;
     // SAFETY: reads the thread-local storage pointer from the thread environment block.
     unsafe {
-        core::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags));
+        core::arch::asm!("mov {}, gs:[0x58]", out(reg) own, options(nostack, readonly, preserves_flags));
     }
-    if array == 0 {
-        return Vec::new();
+    if own != 0 {
+        take(own);
     }
-    (0..8)
-        .filter_map(|i| crate::win::read_bytes(array + 8 * i, 8))
-        .map(|b| u64::from_le_bytes(b[..8].try_into().unwrap()) as usize)
-        .filter(|p| *p != 0)
-        .collect()
+    // SAFETY: plain Win32 calls with checked results; every handle is closed.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(SNAP_THREAD, 0);
+        if snap != -1 && snap != 0 {
+            let pid = GetCurrentProcessId();
+            let mut e = ThreadEntry {
+                size: std::mem::size_of::<ThreadEntry>() as u32,
+                usage: 0,
+                tid: 0,
+                owner: 0,
+                base_priority: 0,
+                delta_priority: 0,
+                flags: 0,
+            };
+            let mut ok = Thread32First(snap, &mut e);
+            while ok != 0 {
+                if e.owner == pid {
+                    let th = OpenThread(QUERY_INFORMATION, 0, e.tid);
+                    if th != 0 {
+                        let mut info = [0usize; 6];
+                        let mut ret = 0u32;
+                        let status = NtQueryInformationThread(
+                            th,
+                            0,
+                            info.as_mut_ptr().cast(),
+                            std::mem::size_of_val(&info) as u32,
+                            &mut ret,
+                        );
+                        if status >= 0 && info[1] != 0 {
+                            if let Some(b) = crate::win::read_bytes(info[1] + 0x58, 8) {
+                                let array = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
+                                if array != 0 {
+                                    take(array);
+                                }
+                            }
+                        }
+                        CloseHandle(th);
+                    }
+                }
+                ok = Thread32Next(snap, &mut e);
+            }
+            CloseHandle(snap);
+        }
+    }
+    blocks
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -627,6 +715,10 @@ mod tests {
         let bytes = dump_into(&m, &layout(), &[0x9000], &mut out);
         let text = out.join("\n");
         assert!(text.contains("TRK handle table 0x9100"), "{text}");
+        assert!(
+            text.contains("1 thread-local block candidate(s), 1 handle table(s)"),
+            "{text}"
+        );
         assert!(text.contains("table B capacity 4, count 1"), "{text}");
         assert!(
             text.contains("key 12B9992C56BBF79E: getter 80000012"),
@@ -665,9 +757,18 @@ mod tests {
         let mut out = Vec::new();
         dump_into(&m, &layout(), &[], &mut out);
         let text = out.join("\n");
-        assert!(text.contains("handle table not found"), "{text}");
+        assert!(text.contains("0 handle table(s)"), "{text}");
         assert!(text.contains("getter unresolved"), "{text}");
         assert!(text.contains("TRK vehicle records: count 0"), "{text}");
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn the_thread_local_blocks_of_this_process_are_found() {
+        // the test process has thread-local storage in at least this thread
+        std::thread_local! { static X: std::cell::Cell<u32> = const { std::cell::Cell::new(7) }; }
+        X.with(|x| x.set(8));
+        assert!(!tls_blocks().is_empty());
     }
 
     #[test]
