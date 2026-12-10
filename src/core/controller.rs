@@ -296,15 +296,18 @@ impl Controller {
                 return Err(r);
             }
         };
-        if !host.enter_interior(&interior) {
-            self.refuse(host, Refusal::DoorFailed);
-            return Err(Refusal::DoorFailed);
-        }
+        // saved before the player is moved, so a crash inside still finds the door on load
         self.state.viewing = Some(Viewing {
             id: id.to_string(),
             door,
         });
         self.save_state();
+        if !host.enter_interior(&interior) {
+            self.state.viewing = None;
+            self.save_state();
+            self.refuse(host, Refusal::DoorFailed);
+            return Err(Refusal::DoorFailed);
+        }
         let name = self.name(id);
         self.say(host, Msg::Viewing { name });
         Ok(())
@@ -738,6 +741,10 @@ pub mod tests {
         pub refuse_enter: bool,
         pub refuse_move: bool,
         pub refuse_credit: bool,
+        /// If set, `enter_interior` reads this file into `file_at_enter` (to see what was saved
+        /// before the player was moved).
+        pub watch_file: Option<PathBuf>,
+        pub file_at_enter: Option<String>,
         /// Every vehicle move the mod asked for: (key, target, done).
         pub moves: Vec<(u32, [f32; 3], bool)>,
     }
@@ -750,6 +757,8 @@ pub mod tests {
                 refuse_enter: false,
                 refuse_move: false,
                 refuse_credit: false,
+                watch_file: None,
+                file_at_enter: None,
                 moves: Vec::new(),
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
@@ -841,6 +850,9 @@ pub mod tests {
             self.notes.push(text.to_string());
         }
         fn enter_interior(&mut self, interior: &str) -> bool {
+            if let Some(p) = &self.watch_file {
+                self.file_at_enter = std::fs::read_to_string(p).ok();
+            }
             if self.refuse_enter {
                 return false;
             }
@@ -1147,6 +1159,34 @@ pub mod tests {
         assert_eq!(c.view(&mut h, "villa_07"), Err(Refusal::DoorFailed));
         assert!(c.state.viewing.is_none() && h.interior.is_none());
         assert!(!c.leave_view(&mut h), "nothing to leave");
+    }
+
+    #[test]
+    fn the_viewing_is_saved_before_entering_and_undone_if_entering_fails() {
+        let dir = std::env::temp_dir().join(format!("estates-view-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("estates-state.txt");
+        let (mut c, mut h) = (controller(Some(path.clone())), FakeHost::new());
+        h.watch_file = Some(path.clone());
+        at_door(&c, &mut h, "villa_07");
+        c.view(&mut h, "villa_07").unwrap();
+        assert!(
+            h.file_at_enter
+                .as_deref()
+                .unwrap_or("")
+                .contains("\nviewing villa_07 "),
+            "saved before the player was moved"
+        );
+        c.leave_view(&mut h);
+        h.refuse_enter = true;
+        assert!(c.view(&mut h, "villa_07").is_err());
+        assert!(c.state.viewing.is_none());
+        assert!(
+            controller(Some(path.clone())).state.viewing.is_none(),
+            "rolled back on disk"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
