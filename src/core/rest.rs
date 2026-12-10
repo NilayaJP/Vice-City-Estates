@@ -52,7 +52,7 @@ pub enum RestRefusal {
 
 /// The longest rest the options allow, never above [`MAX_REST_HOURS`].
 pub fn max_hours(options: &Options) -> u32 {
-    options.max_skip_hours.clamp(1, MAX_REST_HOURS)
+    options.rest_max_hours.clamp(1, MAX_REST_HOURS)
 }
 
 /// How many whole hours the clock moves for `target` at `now`.
@@ -111,7 +111,7 @@ mod tests {
             Err(RestRefusal::TooLong { max_hours: 12 })
         );
         let wild = Options {
-            max_skip_hours: 500,
+            rest_max_hours: 500,
             ..Options::default()
         };
         assert_eq!(
@@ -124,7 +124,7 @@ mod tests {
             Err(RestRefusal::TooLong { max_hours: 12 })
         );
         let short = Options {
-            max_skip_hours: 3,
+            rest_max_hours: 3,
             ..Options::default()
         };
         assert_eq!(hours(&short, at(8, 0), RestTarget::Hours(3)), Ok(3));
@@ -133,7 +133,7 @@ mod tests {
             Err(RestRefusal::TooLong { max_hours: 3 })
         );
         let zero = Options {
-            max_skip_hours: 0,
+            rest_max_hours: 0,
             ..Options::default()
         };
         assert_eq!(max_hours(&zero), 1);

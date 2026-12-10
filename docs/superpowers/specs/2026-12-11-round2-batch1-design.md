@@ -21,7 +21,7 @@ Status: built by an agent while the owner was away (2026-12-10/11); every choice
 - `Controller::rest(host, target)`: refused when switched off, while a viewing is open, away from a held home, when not calm, for a bad or too long target, or when the game refuses the skip (state, clock and money unchanged, a message says so). After the skip it applies the rest level, announces it, then runs the normal `tick`, so a month end crossed by the rest is billed exactly once by the existing billing (tested, also that a later tick bills nothing more). Resting in arrears is allowed; the month it crosses can evict (tested).
 - `Controller::home_here(host)`: a held (owned or leased) property the player is at: within the entrance radius of its entrance or door spot, inside its bounds, or inside its interior as the host reports.
 - Rest level: catalog key `rest 0..3`, else by base price. A failed `apply_rest` still keeps the skipped time and says the rest had no effect.
-- Options: `time_skip_enabled` (on), `max_skip_hours` (12, range 1 to 12), `rest_effect_enabled` (on).
+- Options: `time_skip_enabled` (on), `rest_max_hours` (12, range 1 to 12; the first name `max_skip_hours` is still read), `rest_effect_enabled` (on).
 - Menu: "Rest" on the main page (only with a held home and resting on), page `Page::Rest` with the seven presets in both languages.
 - Nothing new is saved; the save file version is unchanged.
 
@@ -35,7 +35,7 @@ Status: built by an agent while the owner was away (2026-12-10/11); every choice
 - Agent's call: entrance numbers must now be finite too (before, `nan` was accepted); such a block was unusable anyway.
 - Agent's call: the clock moves in whole hours counted from the current hour, so "until 06:00" at 22:30 lands at 06:30.
 - Agent's call: a rest longer than the limit is refused, not shortened ("until morning" at 15:00 is 15 hours and is refused with "longer than 12 hours").
-- Agent's call: `max_skip_hours` is a new option next to the older `skip_max_hours` (1 to 24) of the existing "Sleep until" action, which stays unchanged. The rest cap of 12 hours (`MAX_REST_HOURS`) holds even if the option struct is set higher by hand.
+- Agent's call: `rest_max_hours` (first called `max_skip_hours`, still read as an alias) is a new option next to the older `skip_max_hours` (1 to 24) of the existing "Sleep until" action, which stays unchanged. The rest cap of 12 hours (`MAX_REST_HOURS`) holds even if the option struct is set higher by hand.
 - Agent's call: rest level price tiers: below $500,000 is 1, below $3,000,000 is 2, from $3,000,000 is 3, from the catalog base price (not the market price, so the level does not drift).
 - Agent's call: a viewing refuses the rest completely (the player holds nothing there).
 - Agent's call: resting does not ask the game to save (the existing "save" action does that); the mod's own state is saved by the tick when bills ran.

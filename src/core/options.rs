@@ -6,11 +6,11 @@
 //! running_costs = normal   # off, low, normal, high
 //! interest = normal        # off (no loans), low, normal, high
 //! events = burglary, weather, complaint   # the default; also raid, gang, or: all, none
-//! skip_max_hours = 12      # the longest single skip, 1 to 24
+//! skip_max_hours = 12      # the longest "Sleep until" skip, 1 to 24 (not the Rest page)
 //! skip_cooldown_s = 60     # real seconds between two skips
 //! skip_needs_calm = on     # no skip while wanted or in a mission
 //! time_skip_enabled = on   # resting and waiting at your own or rented home
-//! max_skip_hours = 12      # the longest single rest or wait, 1 to 12
+//! rest_max_hours = 12      # the longest single rest or wait, 1 to 12 (old name: max_skip_hours)
 //! rest_effect_enabled = on # resting gives a recovery effect
 //! language = en            # en or de
 //! ```
@@ -96,7 +96,7 @@ pub struct Options {
     /// Rest and wait at a home (see `rest`).
     pub time_skip_enabled: bool,
     /// The longest single rest or wait, 1 to [`MAX_REST_HOURS`].
-    pub max_skip_hours: u32,
+    pub rest_max_hours: u32,
     pub rest_effect_enabled: bool,
 }
 
@@ -116,7 +116,7 @@ impl Default for Options {
             skip_cooldown_s: 60,
             skip_needs_calm: true,
             time_skip_enabled: true,
-            max_skip_hours: MAX_REST_HOURS,
+            rest_max_hours: MAX_REST_HOURS,
             rest_effect_enabled: true,
         }
     }
@@ -179,8 +179,9 @@ pub fn parse(text: &str) -> (Options, Vec<String>) {
                 Some(v) => o.rest_effect_enabled = v,
                 None => bad(&mut notes),
             },
-            "max_skip_hours" => match value.parse::<u32>() {
-                Ok(v) if (1..=MAX_REST_HOURS).contains(&v) => o.max_skip_hours = v,
+            // `max_skip_hours` is the first name of this option, still read
+            "rest_max_hours" | "max_skip_hours" => match value.parse::<u32>() {
+                Ok(v) if (1..=MAX_REST_HOURS).contains(&v) => o.rest_max_hours = v,
                 _ => bad(&mut notes),
             },
             _ => notes.push(format!("line {}: unknown option {key}", n + 1)),
@@ -265,18 +266,28 @@ mod tests {
     fn rest_options_have_defaults_and_limits() {
         let d = Options::default();
         assert!(d.time_skip_enabled && d.rest_effect_enabled);
-        assert_eq!(d.max_skip_hours, 12);
+        assert_eq!(d.rest_max_hours, 12);
         let (o, notes) =
-            parse("time_skip_enabled = off\nmax_skip_hours = 1\nrest_effect_enabled = no\n");
+            parse("time_skip_enabled = off\nrest_max_hours = 1\nrest_effect_enabled = no\n");
         assert!(notes.is_empty(), "{notes:?}");
         assert!(!o.time_skip_enabled && !o.rest_effect_enabled);
-        assert_eq!(o.max_skip_hours, 1);
+        assert_eq!(o.rest_max_hours, 1);
         let (o, notes) = parse(
-            "max_skip_hours = 13\nmax_skip_hours = 0\nmax_skip_hours = x\ntime_skip_enabled = maybe\n",
+            "rest_max_hours = 13\nmax_skip_hours = 0\nmax_skip_hours = x\ntime_skip_enabled = maybe\n",
         );
         assert_eq!(o, Options::default());
         assert_eq!(notes.len(), 4, "{notes:?}");
-        assert_eq!(parse("max_skip_hours = 12\n").0.max_skip_hours, 12);
+        assert_eq!(parse("rest_max_hours = 12\n").0.rest_max_hours, 12);
+        assert_eq!(
+            parse("max_skip_hours = 4\n").0.rest_max_hours,
+            4,
+            "the old name still works"
+        );
+        assert_eq!(
+            parse("skip_max_hours = 20\n").0.rest_max_hours,
+            12,
+            "the sleep option is a different one"
+        );
     }
 
     #[test]
