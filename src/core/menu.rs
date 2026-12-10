@@ -430,22 +430,25 @@ impl Menu {
                 for t in rest::PRESETS {
                     let (en, de) = match t {
                         RestTarget::Until(6) => (
-                            "Until morning (06:00)".into(),
-                            "Bis zum Morgen (06:00)".into(),
+                            "Until morning (about 06:00)".into(),
+                            "Bis zum Morgen (gegen 06:00)".into(),
                         ),
-                        RestTarget::Until(12) => {
-                            ("Until noon (12:00)".into(), "Bis Mittag (12:00)".into())
-                        }
+                        RestTarget::Until(12) => (
+                            "Until noon (about 12:00)".into(),
+                            "Bis Mittag (gegen 12:00)".into(),
+                        ),
                         RestTarget::Until(18) => (
-                            "Until evening (18:00)".into(),
-                            "Bis zum Abend (18:00)".into(),
+                            "Until evening (about 18:00)".into(),
+                            "Bis zum Abend (gegen 18:00)".into(),
                         ),
-                        RestTarget::Until(22) => {
-                            ("Until night (22:00)".into(), "Bis zur Nacht (22:00)".into())
-                        }
-                        RestTarget::Until(h) => {
-                            (format!("Until {h:02}:00"), format!("Bis {h:02}:00"))
-                        }
+                        RestTarget::Until(22) => (
+                            "Until night (about 22:00)".into(),
+                            "Bis zur Nacht (gegen 22:00)".into(),
+                        ),
+                        RestTarget::Until(h) => (
+                            format!("Until about {h:02}:00"),
+                            format!("Bis gegen {h:02}:00"),
+                        ),
                         RestTarget::Hours(1) => ("Wait 1 hour".into(), "1 Stunde warten".into()),
                         RestTarget::Hours(n) => {
                             (format!("Wait {n} hours"), format!("{n} Stunden warten"))
@@ -851,10 +854,10 @@ mod tests {
         assert_eq!(
             texts(&screen),
             vec![
-                "Until morning (06:00)",
-                "Until noon (12:00)",
-                "Until evening (18:00)",
-                "Until night (22:00)",
+                "Until morning (about 06:00)",
+                "Until noon (about 12:00)",
+                "Until evening (about 18:00)",
+                "Until night (about 22:00)",
                 "Wait 1 hour",
                 "Wait 3 hours",
                 "Wait 6 hours",
@@ -869,7 +872,11 @@ mod tests {
         assert_eq!(m.page(), &Page::Rest, "a refusal stays on the page");
         assert!(h.notes.last().unwrap().contains("that time already"));
         c.options.language = Lang::De;
-        assert!(texts(&m.screen(&c, &mut h)).contains(&"3 Stunden warten"));
+        let de = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(
+            de.contains("3 Stunden warten") && de.contains("Bis zum Morgen (gegen 06:00)"),
+            "{de}"
+        );
         c.options.time_skip_enabled = false;
         m.press(Key::Back, &mut c, &mut h);
         let s = texts(&m.screen(&c, &mut h)).join("|");
