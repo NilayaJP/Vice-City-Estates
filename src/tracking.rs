@@ -26,7 +26,7 @@ impl TrkLayout {
     }
 
     /// Entries read from `[layout]`. Those marked rva are added to the image base.
-    pub const NAMES: [&'static str; 39] = [
+    pub const NAMES: [&'static str; 40] = [
         "TRK_HEAP",        // rva: cell with the heap base pointer
         "TRK_OWNERS",      // rva: list of data objects {cap, count, ptr}, 12-byte entries
         "TRK_OWNERS_HOST", // rva: the same list in host mode
@@ -37,6 +37,7 @@ impl TrkLayout {
         "TLS_H",           // in the TLS block: pointer to the handle table
         "TLS_SLOTS",       // in the handle table: pointer to the slots
         "TLS_STRIDE",      // in the handle table: u32 slot stride
+        "TLS_CAP",         // in the handle table: u32 slot capacity
         "TLS_GEN",         // in the handle table: u32 generation
         "TLS_SPAN",        // in the handle table: first byte of the span to copy
         "TLS_SPAN_LEN",    // length of that span
@@ -163,8 +164,14 @@ fn find_handles(mem: &dyn Mem, l: &TrkLayout, blocks: &[usize]) -> Vec<(usize, H
         let h = h as usize;
         let slots = mem.u64(h + l.g("TLS_SLOTS")).filter(|p| plausible(*p));
         let stride = mem.u32(h + l.g("TLS_STRIDE")).map(|s| s as usize);
+        let cap = mem.u32(h + l.g("TLS_CAP")).unwrap_or(0);
         if let (Some(slots), Some(stride)) = (slots, stride) {
-            if (8..=256).contains(&stride) && !found.iter().any(|(x, _)| *x == h) {
+            // a real table: a sane stride and capacity, and its slot array readable
+            if (8..=64).contains(&stride)
+                && (1..=0x100_0000).contains(&cap)
+                && mem.bytes(slots as usize, stride).is_some()
+                && !found.iter().any(|(x, _)| *x == h)
+            {
                 let slots = slots as usize;
                 found.push((h, Handles { slots, stride }));
             }
@@ -653,10 +660,14 @@ pub fn tls_blocks() -> Vec<usize> {
     const QUERY_INFORMATION: u32 = 0x40;
     let mut blocks: Vec<usize> = Vec::new();
     let mut take = |array: usize| {
-        // the title's static block sits at an index the loader got from the OS, not at 0
-        for i in 0..64 {
-            if let Some(b) = crate::win::read_bytes(array + 8 * i, 8) {
-                let p = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
+        // the title's static block sits at an index the loader got from the OS, not at 0:
+        // take the whole array, 64 entries at a time, until it ends
+        for chunk in 0..32 {
+            let Some(b) = crate::win::read_bytes(array + 512 * chunk, 512) else {
+                break;
+            };
+            for w in b.chunks_exact(8) {
+                let p = u64::from_le_bytes(w.try_into().unwrap()) as usize;
                 if p != 0 && !blocks.contains(&p) {
                     blocks.push(p);
                 }
@@ -770,6 +781,7 @@ mod tests {
             ("TLS_H", 0x10),
             ("TLS_SLOTS", 0x20),
             ("TLS_STRIDE", 0x40),
+            ("TLS_CAP", 0x30),
             ("TLS_GEN", 0x50),
             ("TLS_SPAN", 0x10),
             ("TLS_SPAN_LEN", 0x40),
@@ -815,6 +827,7 @@ mod tests {
         let mut ht = vec![0u8; 0x80];
         ht[0x20..0x28].copy_from_slice(&0x9200u64.to_le_bytes());
         ht[0x40..0x44].copy_from_slice(&0x40u32.to_le_bytes());
+        ht[0x30..0x34].copy_from_slice(&0x1000u32.to_le_bytes());
         m.put(0x9100, &ht);
         // slots: handle index 1 -> delegate at 0xA000, index 2 -> delegate at 0xA100
         let mut slots = vec![0u8; 0x200];
