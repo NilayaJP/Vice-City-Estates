@@ -20,6 +20,11 @@ pub struct TrkLayout {
 }
 
 impl TrkLayout {
+    /// The image base the layout was built for.
+    pub fn base(&self) -> usize {
+        self.base
+    }
+
     /// Whether the slow heap scan for the data objects is wanted (`TRK_SCAN` set and not 0).
     pub fn wants_scan(&self) -> bool {
         self.o.get("TRK_SCAN").is_some_and(|v| *v != 0)
@@ -727,10 +732,10 @@ pub fn candidate_blocks(mem: &dyn Mem, l: &TrkLayout, out: &mut Vec<String>) -> 
     tls_blocks(title_tls_index(mem, l, out))
 }
 
-/// The candidates for the thread-local blocks: the first entries of the thread-local storage
-/// array of every thread of this process (found through the thread environment blocks).
+/// The thread-local storage array pointer of every thread of this process, with its thread id
+/// (this thread first), found through the thread environment blocks.
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub fn tls_blocks(index: Option<usize>) -> Vec<usize> {
+pub fn thread_arrays() -> Vec<(u32, usize)> {
     #[repr(C)]
     struct ThreadEntry {
         size: u32,
@@ -762,31 +767,7 @@ pub fn tls_blocks(index: Option<usize>) -> Vec<usize> {
     }
     const SNAP_THREAD: u32 = 4;
     const QUERY_INFORMATION: u32 = 0x40;
-    let mut blocks: Vec<usize> = Vec::new();
-    let mut take = |array: usize| {
-        // the title's static block sits at an index the loader got from the OS, not at 0:
-        // take the whole array, 64 entries at a time, until it ends
-        if let Some(i) = index {
-            if let Some(b) = crate::win::read_bytes(array + 8 * i, 8) {
-                let p = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
-                if p != 0 && !blocks.contains(&p) {
-                    blocks.push(p);
-                }
-            }
-            return;
-        }
-        for chunk in 0..32 {
-            let Some(b) = crate::win::read_bytes(array + 512 * chunk, 512) else {
-                break;
-            };
-            for w in b.chunks_exact(8) {
-                let p = u64::from_le_bytes(w.try_into().unwrap()) as usize;
-                if p != 0 && !blocks.contains(&p) {
-                    blocks.push(p);
-                }
-            }
-        }
-    };
+    let mut arrays: Vec<(u32, usize)> = Vec::new();
     // this thread first
     let own: usize;
     // SAFETY: reads the thread-local storage pointer from the thread environment block.
@@ -794,7 +775,7 @@ pub fn tls_blocks(index: Option<usize>) -> Vec<usize> {
         core::arch::asm!("mov {}, gs:[0x58]", out(reg) own, options(nostack, readonly, preserves_flags));
     }
     if own != 0 {
-        take(own);
+        arrays.push((crate::win::thread_id(), own));
     }
     // SAFETY: plain Win32 calls with checked results; every handle is closed.
     unsafe {
@@ -827,8 +808,8 @@ pub fn tls_blocks(index: Option<usize>) -> Vec<usize> {
                         if status >= 0 && info[1] != 0 {
                             if let Some(b) = crate::win::read_bytes(info[1] + 0x58, 8) {
                                 let array = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
-                                if array != 0 {
-                                    take(array);
+                                if array != 0 && !arrays.iter().any(|(_, a)| *a == array) {
+                                    arrays.push((e.tid, array));
                                 }
                             }
                         }
@@ -840,12 +821,40 @@ pub fn tls_blocks(index: Option<usize>) -> Vec<usize> {
             CloseHandle(snap);
         }
     }
-    blocks
+    arrays
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
-pub fn tls_blocks(_index: Option<usize>) -> Vec<usize> {
+pub fn thread_arrays() -> Vec<(u32, usize)> {
     Vec::new()
+}
+
+/// The candidates for the thread-local blocks: the entry at `index` of every thread's array, or
+/// (without an index) every entry of every array.
+pub fn tls_blocks(index: Option<usize>) -> Vec<usize> {
+    let mut blocks: Vec<usize> = Vec::new();
+    let mut take = |p: usize| {
+        if p != 0 && !blocks.contains(&p) {
+            blocks.push(p);
+        }
+    };
+    for (_, array) in thread_arrays() {
+        if let Some(i) = index {
+            if let Some(b) = crate::win::read_bytes(array + 8 * i, 8) {
+                take(u64::from_le_bytes(b[..8].try_into().unwrap()) as usize);
+            }
+            continue;
+        }
+        for chunk in 0..32 {
+            let Some(b) = crate::win::read_bytes(array + 512 * chunk, 512) else {
+                break;
+            };
+            for w in b.chunks_exact(8) {
+                take(u64::from_le_bytes(w.try_into().unwrap()) as usize);
+            }
+        }
+    }
+    blocks
 }
 
 #[cfg(test)]

@@ -294,10 +294,12 @@ pub struct Plan {
     prg_frames: u32,
     trk: Option<crate::tracking::TrkLayout>,
     trk_scan: Option<crate::tracking::Scanner>,
+    query: crate::query::Query,
 }
 
 impl Plan {
     pub fn new(dir: PathBuf) -> Plan {
+        let dir_for_query = dir.join("estates-cmd.txt");
         Plan {
             dir,
             next: 1,
@@ -310,6 +312,7 @@ impl Plan {
             prg_frames: 0,
             trk: None,
             trk_scan: None,
+            query: crate::query::Query::new(dir_for_query),
         }
     }
 
@@ -407,6 +410,11 @@ impl Plan {
                 self.notes += 1;
             }
             None => {
+                let base = self.trk.as_ref().map_or(0, |t| t.base());
+                self.query.step(mem, base, out);
+                if std::mem::take(&mut self.query.trk) {
+                    self.step(mem, l, Some(Action::Tracking), out);
+                }
                 if let (Some(t), Some(sc)) = (&self.trk, &mut self.trk_scan) {
                     if sc.advance(mem, t, TRK_SCAN_PER_FRAME) {
                         if let Some(sc) = self.trk_scan.take() {

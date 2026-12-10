@@ -167,7 +167,17 @@ pub fn image_at(base: usize) -> Option<Image> {
 /// The committed, readable, non-executable private regions of the process (the heaps), as
 /// (address, length). Used to look for objects by what they contain.
 pub fn private_regions() -> Vec<(usize, usize)> {
-    const PRIVATE: u32 = 0x20000;
+    regions(0x20000)
+}
+
+/// What `VirtualQuery` says about an address: (base, size, state, protect, type).
+pub fn region_info(addr: usize) -> Option<(usize, usize, u32, u32, u32)> {
+    query(addr).map(|r| (r.base, r.region_size, r.state, r.protect, r.kind))
+}
+
+/// The committed, readable, non-executable regions of the given memory type (0x20000 private,
+/// 0x40000 mapped, 0x1000000 image), as (address, length).
+pub fn regions(kind: u32) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut at = 0x1_0000usize;
     while at < 0x7FFF_FFFF_0000 {
@@ -178,9 +188,9 @@ pub fn private_regions() -> Vec<(usize, usize)> {
             break;
         }
         if r.state == COMMITTED
-            && r.kind == PRIVATE
+            && r.kind == kind
             && r.protect & READABLE != 0
-            && r.protect & EXECUTABLE == 0
+            && (r.protect & EXECUTABLE == 0 || kind == 0x100_0000)
             && r.protect & 0x101 == 0
         {
             out.push((r.base, r.region_size));

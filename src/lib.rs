@@ -31,6 +31,7 @@ mod overlay_window;
 mod probe;
 #[allow(dead_code)] // reads only; its key is set in native_game
 mod programs;
+mod query;
 #[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
 mod run2;
 #[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
