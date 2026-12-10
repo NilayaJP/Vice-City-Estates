@@ -5,6 +5,7 @@ use super::catalog::{self, Unavailable, ZoneKind};
 use super::controller::{Controller, Host};
 use super::economy;
 use super::parking;
+use super::rest::{self, RestTarget};
 use super::state::Payment;
 use super::text::Lang;
 
@@ -27,6 +28,8 @@ pub enum Page {
     Statement,
     /// Inside a property during a viewing: buy, rent or leave.
     Viewing(String),
+    /// Rest or wait at a home: the presets of [`rest::PRESETS`].
+    Rest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +47,7 @@ enum Next {
     Tenant(String),
     EndTenancy(String),
     Sleep,
+    Rest(RestTarget),
     Info,
     Back,
 }
@@ -171,6 +175,11 @@ impl Menu {
                     tr(l, "Statement", "Finanzübersicht"),
                     Next::Go(Page::Statement),
                 ));
+                if c.options.time_skip_enabled
+                    && !(c.state.owned.is_empty() && c.state.leases.is_empty())
+                {
+                    items.push((tr(l, "Rest", "Ausruhen"), Next::Go(Page::Rest)));
+                }
                 items.push((
                     tr(
                         l,
@@ -416,6 +425,35 @@ impl Menu {
                     items.push((tr(l, "Leave", "Verlassen"), Next::LeaveView));
                 }
             }
+            Page::Rest => {
+                title = tr(l, "Rest", "Ausruhen");
+                for t in rest::PRESETS {
+                    let (en, de) = match t {
+                        RestTarget::Until(6) => (
+                            "Until morning (06:00)".into(),
+                            "Bis zum Morgen (06:00)".into(),
+                        ),
+                        RestTarget::Until(12) => {
+                            ("Until noon (12:00)".into(), "Bis Mittag (12:00)".into())
+                        }
+                        RestTarget::Until(18) => (
+                            "Until evening (18:00)".into(),
+                            "Bis zum Abend (18:00)".into(),
+                        ),
+                        RestTarget::Until(22) => {
+                            ("Until night (22:00)".into(), "Bis zur Nacht (22:00)".into())
+                        }
+                        RestTarget::Until(h) => {
+                            (format!("Until {h:02}:00"), format!("Bis {h:02}:00"))
+                        }
+                        RestTarget::Hours(1) => ("Wait 1 hour".into(), "1 Stunde warten".into()),
+                        RestTarget::Hours(n) => {
+                            (format!("Wait {n} hours"), format!("{n} Stunden warten"))
+                        }
+                    };
+                    items.push((tr(l, &en, &de), Next::Rest(t)));
+                }
+            }
             Page::Statement => {
                 title = tr(l, "Statement", "Finanzübersicht");
                 for m in c.state.history.iter().rev().take(6) {
@@ -565,6 +603,11 @@ impl Menu {
                 Next::EndTenancy(id) => c.state.end_tenancy(&id),
                 Next::Sleep => {
                     c.sleep_until(host, (self.wake_hour, 0), true);
+                }
+                Next::Rest(t) => {
+                    if c.rest(host, t).is_ok() {
+                        self.back();
+                    }
                 }
             },
         }
@@ -792,6 +835,45 @@ mod tests {
             let s = texts(&m.screen(&c, &mut h)).join("|");
             assert!(s.contains(reason) && !s.contains("View inside"), "{s}");
         }
+    }
+
+    #[test]
+    fn the_rest_page_appears_with_a_home_and_rests_from_it() {
+        let (mut c, mut h, mut m) = (controller(None), FakeHost::new(), Menu::default());
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(!s.contains("Rest"), "no home, no rest line: {s}");
+        c.rent(&mut h, "loft_01").unwrap();
+        let e = c.property("loft_01").unwrap().entrance;
+        h.position = e;
+        select(&mut m, &mut c, &mut h, "Rest");
+        assert_eq!(m.page(), &Page::Rest);
+        let screen = m.screen(&c, &mut h);
+        assert_eq!(
+            texts(&screen),
+            vec![
+                "Until morning (06:00)",
+                "Until noon (12:00)",
+                "Until evening (18:00)",
+                "Until night (22:00)",
+                "Wait 1 hour",
+                "Wait 3 hours",
+                "Wait 6 hours",
+                "Back"
+            ]
+        );
+        select(&mut m, &mut c, &mut h, "Until morning");
+        assert_eq!((h.minutes, h.date.day), (6 * 60, 11), "from 22:00");
+        assert_eq!(m.page(), &Page::Main, "back after resting");
+        select(&mut m, &mut c, &mut h, "Rest");
+        select(&mut m, &mut c, &mut h, "Until morning");
+        assert_eq!(m.page(), &Page::Rest, "a refusal stays on the page");
+        assert!(h.notes.last().unwrap().contains("that time already"));
+        c.options.language = Lang::De;
+        assert!(texts(&m.screen(&c, &mut h)).contains(&"3 Stunden warten"));
+        c.options.time_skip_enabled = false;
+        m.press(Key::Back, &mut c, &mut h);
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(!s.contains("Ausruhen"), "switched off: {s}");
     }
 
     #[test]
