@@ -22,9 +22,9 @@ const NAME: usize = 16;
 const INTEGRITY: usize = 36;
 
 const PAGE: usize = 4096;
-const CAP_CODE: usize = 8 << 20;
-const CAP_IMAGE: usize = 8 << 20;
-const CAP_SMALL: usize = 512 << 10;
+const CAP_CODE: usize = 64 << 20;
+const CAP_IMAGE: usize = 16 << 20;
+const CAP_SMALL: usize = 4 << 20;
 const MAX_IMPORTS: usize = 4096;
 /// The most programs one dump follows (threads plus imported libraries).
 const MAX_PROGRAMS: usize = 256;
