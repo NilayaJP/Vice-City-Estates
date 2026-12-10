@@ -29,6 +29,8 @@ mod overlay_menu;
 #[allow(dead_code)] // not wired to the game yet: tested offline first
 mod overlay_window;
 mod probe;
+#[allow(dead_code)] // reads only; its key is set in native_game
+mod programs;
 #[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
 mod run2;
 #[allow(dead_code)] // keys off the key map in the script-data session; code kept for reuse
@@ -230,7 +232,7 @@ fn run() {
             log.line("run4: NumPad 4 reads the vehicle (the other run4 keys are off the key map)");
         }
         if run5.is_some() {
-            log.line("run5: NumPad 1 lists the script threads, 2 takes a snapshot of their data into a file, 3 logs the save block directories, 5 writes a numbered marker, 6 logs the UI state, 7 dumps the vehicle records (read-only)");
+            log.line("run5: NumPad 1 lists the script threads, 2 takes a snapshot of their data into a file, 3 logs the save block directories, 5 writes a numbered marker, 6 logs the UI state, 7 dumps the vehicle records, 8 copies the loaded script programs (read-only)");
         }
         if purse.is_some() {
             log.line("run3: loaded, its keys are off the key map");

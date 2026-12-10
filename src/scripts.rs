@@ -268,6 +268,8 @@ pub enum Action {
     Ui,
     /// A dump of the engine's vehicle record list and the vehicle registry tables.
     Vehicles,
+    /// A copy of the loaded script programs (see `programs`).
+    Programs,
     /// A numbered marker line in the log, to tell later which step of the session a log line or
     /// a snapshot belongs to.
     Note,
@@ -339,6 +341,7 @@ impl Plan {
                 Some(l) => crate::ui_probe::snapshot(mem, l, &mut self.ui_last, out),
                 None => out.push("UI snapshot: the [layout] entries for it are missing".into()),
             },
+            Some(Action::Programs) => crate::programs::dump(mem, l, &self.dir, out),
             Some(Action::Vehicles) => match &self.veh {
                 Some(v) => {
                     let statics: Vec<(usize, usize)> = threads(mem, l)

@@ -23,7 +23,7 @@ enum Press {
 /// Virtual-key codes: only NumPad 1-6 are used in this session (the script data look and the
 /// vehicle read). The keys of the earlier experiments (clock, cash, bank, teleport, notices,
 /// interiors) are off the key map; their code stays for the tests and later reuse.
-const KEYS: [(i32, Press); 7] = [
+const KEYS: [(i32, Press); 8] = [
     (0x61, Press::Run5(scripts::Action::Threads)),
     (0x62, Press::Run5(scripts::Action::Snapshot)),
     (0x63, Press::Run5(scripts::Action::Directories)),
@@ -31,6 +31,7 @@ const KEYS: [(i32, Press); 7] = [
     (0x65, Press::Run5(scripts::Action::Note)),
     (0x66, Press::Run5(scripts::Action::Ui)),
     (0x67, Press::Run5(scripts::Action::Vehicles)),
+    (0x68, Press::Run5(scripts::Action::Programs)),
 ];
 
 pub struct NativeGame {
