@@ -131,6 +131,8 @@ pub struct Thread {
     pub id: u32,
     pub name: u32,
     pub program: u32,
+    /// The program object itself.
+    pub program_ptr: usize,
     pub base: usize,
     pub len: usize,
 }
@@ -162,6 +164,7 @@ fn thread_at(mem: &dyn Mem, l: &Layout, array: usize, slot: usize) -> Option<Thr
         id: mem.u32(t + l.id)?,
         name: mem.u32(t + l.name)?,
         program: mem.u32(program + l.program_hash)?,
+        program_ptr: program,
         base,
         len,
     })
@@ -411,9 +414,18 @@ impl Plan {
             }
             None => {
                 let base = self.trk.as_ref().map_or(0, |t| t.base());
-                self.query.step(mem, base, out);
-                if std::mem::take(&mut self.query.trk) {
-                    self.step(mem, l, Some(Action::Tracking), out);
+                self.query.step(mem, base, l, self.trk.as_ref(), out);
+                for r in std::mem::take(&mut self.query.requests) {
+                    let action = match r.as_str() {
+                        "ui" => Action::Ui,
+                        "veh" => Action::Vehicles,
+                        "trk" => Action::Tracking,
+                        "snap" => Action::Snapshot,
+                        "dirs" => Action::Directories,
+                        "prg" => Action::Programs,
+                        _ => continue,
+                    };
+                    self.step(mem, l, Some(action), out);
                 }
                 if let (Some(t), Some(sc)) = (&self.trk, &mut self.trk_scan) {
                     if sc.advance(mem, t, TRK_SCAN_PER_FRAME) {

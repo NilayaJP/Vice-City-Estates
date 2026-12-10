@@ -20,6 +20,15 @@ pub struct TrkLayout {
 }
 
 impl TrkLayout {
+    /// A layout holding only the optional entries of `map` (for tests of the query channel).
+    #[cfg(test)]
+    pub fn from_map_optional(map: &HashMap<String, usize>, base: usize) -> TrkLayout {
+        TrkLayout {
+            base,
+            o: map.clone(),
+        }
+    }
+
     /// The image base the layout was built for.
     pub fn base(&self) -> usize {
         self.base
@@ -87,7 +96,18 @@ impl TrkLayout {
                 o.insert(n.to_owned(), *v);
             }
         }
+        // the query channel's own entries
+        for (k, v) in map {
+            if k.starts_with("QRY_") {
+                o.insert(k.clone(), *v);
+            }
+        }
         Ok(TrkLayout { base, o })
+    }
+
+    /// An entry by name (None when the ini has no such line).
+    pub fn opt(&self, n: &str) -> Option<usize> {
+        self.o.get(n).copied()
     }
 
     fn g(&self, n: &str) -> usize {

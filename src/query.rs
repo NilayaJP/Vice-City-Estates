@@ -16,10 +16,16 @@
 //! - `tlsat IDX OFF [N]`: per thread, N qwords of its block at IDX from OFF, nonzero ones only
 //! - `find64 VALUE [img|map]`, `find32 VALUE [img|map]`, `findb HEXBYTES [ALIGN] [img|map]`:
 //!   search the heap (or image / mapped memory) for a value; first 64 hits
-//! - `trk`: the vehicle-tracking dump (as NumPad 9)
+//! - `chain ADDR OFF...`: follow pointers, printing every step; `cstr ADDR`, `wstr ADDR`: a string
+//! - `finds TEXT`: search the heap for the text as ASCII and as UTF-16
+//! - `scripts`: the running script threads; `programs`: the main program's imports (hash, object,
+//!   statics); `class HASH ID`: a class record of a program; `self ADDR`: the vehicle-tracking
+//!   object at ADDR with its lists; `findself HASH ID`: look for the object of that class
+//! - `ui`, `veh`, `trk`, `snap`, `dirs`, `prg`: the dumps of NumPad 6, 7, 9, 2, 3, 8
 //! - `note TEXT`: a marker line
 
-use crate::scripts::Mem;
+use crate::scripts::{Layout, Mem};
+use crate::tracking::TrkLayout;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -34,7 +40,16 @@ const POLL_FRAMES: u32 = 10;
 const MAX_FILE: u64 = 1 << 20;
 
 /// A running memory search.
+/// What to do with the hits when a search is done.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    Nothing,
+    /// The hits are objects of the tracking class: dump each.
+    SelfDump,
+}
+
 struct Search {
+    then: Then,
     n: usize,
     pattern: Vec<u8>,
     align: usize,
@@ -95,8 +110,8 @@ pub struct Query {
     pending: VecDeque<(usize, String)>,
     search: Option<Search>,
     announced: bool,
-    /// Set by the `trk` command; the owner of the query runs the dump and clears it.
-    pub trk: bool,
+    /// Dumps asked for by name (`ui`, `veh`, `trk` ...); the owner of the query runs them.
+    pub requests: Vec<String>,
     #[cfg(test)]
     pub regions: Option<Vec<(usize, usize)>>,
 }
@@ -143,6 +158,162 @@ fn dump(mem: &dyn Mem, addr: usize, len: usize, n: usize, out: &mut Vec<String>)
     }
 }
 
+fn qry(t: Option<&TrkLayout>, name: &str) -> Option<usize> {
+    t.and_then(|t| t.opt(name))
+}
+
+fn missing(t: Option<&TrkLayout>, names: &[&str]) -> Result<(), String> {
+    let gone: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| qry(t, n).is_none())
+        .collect();
+    if gone.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("[layout] entries missing: {}", gone.join(", ")))
+    }
+}
+
+struct ProgramRef {
+    hash: u32,
+    ptr: usize,
+    statics: usize,
+}
+
+/// The main script thread's program and every program it imports, with the address of the
+/// statics each has in the main thread's data block.
+fn programs(mem: &dyn Mem, sl: &Layout, t: Option<&TrkLayout>) -> Result<Vec<ProgramRef>, String> {
+    missing(
+        t,
+        &[
+            "QRY_PRG_IMPORT_COUNT",
+            "QRY_PRG_IMPORT_TABLE",
+            "QRY_IMPORT_STRIDE",
+            "QRY_IMPORT_HASH",
+            "QRY_IMPORT_STATICS",
+        ],
+    )?;
+    let g = |n: &str| qry(t, n).unwrap_or(0);
+    let main = crate::scripts::threads(mem, sl)?
+        .into_iter()
+        .max_by_key(|th| th.len)
+        .ok_or("no script thread has a data block")?;
+    let mut out = vec![ProgramRef {
+        hash: main.program,
+        ptr: main.program_ptr,
+        statics: main.base,
+    }];
+    let count = mem
+        .u32(main.program_ptr + g("QRY_PRG_IMPORT_COUNT"))
+        .ok_or("the import count is not readable")? as usize;
+    let table = mem
+        .u64(main.program_ptr + g("QRY_PRG_IMPORT_TABLE"))
+        .ok_or("the import table is not readable")? as usize;
+    for i in 0..count.min(256) {
+        let e = table + i * g("QRY_IMPORT_STRIDE");
+        let (Some(ptr), Some(hash), Some(off)) = (
+            mem.u64(e),
+            mem.u32(e + g("QRY_IMPORT_HASH")),
+            mem.u32(e + g("QRY_IMPORT_STATICS")),
+        ) else {
+            continue;
+        };
+        if ptr as usize != main.program_ptr {
+            out.push(ProgramRef {
+                hash,
+                ptr: ptr as usize,
+                statics: main.base + off as usize,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The class record `id` of the program with this hash.
+fn class_record(
+    mem: &dyn Mem,
+    sl: &Layout,
+    t: Option<&TrkLayout>,
+    hash: u32,
+    id: usize,
+) -> Result<usize, String> {
+    missing(t, &["QRY_PRG_RECORDS", "QRY_REC_STRIDE"])?;
+    let p = programs(mem, sl, t)?
+        .into_iter()
+        .find(|p| p.hash == hash)
+        .ok_or_else(|| format!("no program {hash:08X} among the imports"))?;
+    let records = mem
+        .u64(p.ptr + qry(t, "QRY_PRG_RECORDS").unwrap_or(0))
+        .ok_or("the records pointer is not readable")? as usize;
+    Ok(records + id * qry(t, "QRY_REC_STRIDE").unwrap_or(0))
+}
+
+/// The tracking object at `obj` and its lists, as raw words (read only).
+fn self_dump(mem: &dyn Mem, t: Option<&TrkLayout>, obj: usize, n: usize, out: &mut Vec<String>) {
+    if let Err(e) = missing(
+        t,
+        &[
+            "SELF_LISTS",
+            "SELF_LIST_STEP",
+            "SELF_MANAGER",
+            "WRAP_ARRAY",
+            "WRAP_COUNT",
+            "ARR_ELEM_SIZE",
+            "ARR_DATA",
+            "QRY_ARR_LEN",
+        ],
+    ) {
+        out.push(format!("Q{n} {e}"));
+        return;
+    }
+    let g = |name: &str| qry(t, name).unwrap_or(0);
+    out.push(format!("Q{n} object {obj:#x}:"));
+    dump(mem, obj, 0x48, n, out);
+    out.push(format!(
+        "Q{n} manager {}",
+        mem.u64(obj + g("SELF_MANAGER"))
+            .map_or("unreadable".to_owned(), |m| format!("{m:#x}"))
+    ));
+    for i in 0..5 {
+        let at = obj + g("SELF_LISTS") + i * g("SELF_LIST_STEP");
+        let Some(w) = mem.u64(at).filter(|w| *w > 0xFFF) else {
+            out.push(format!("Q{n} list {i}: no wrapper at {at:#x}"));
+            continue;
+        };
+        let w = w as usize;
+        let count = mem.u32(w + g("WRAP_COUNT")).unwrap_or(0) as usize;
+        let Some(arr) = mem.u64(w + g("WRAP_ARRAY")).filter(|a| *a > 0xFFF) else {
+            out.push(format!(
+                "Q{n} list {i}: wrapper {w:#x} count {count}, no array"
+            ));
+            continue;
+        };
+        let arr = arr as usize;
+        let len = mem.u32(arr + g("QRY_ARR_LEN")).unwrap_or(0);
+        let esz = mem.u32(arr + g("ARR_ELEM_SIZE")).unwrap_or(0) as usize;
+        out.push(format!(
+            "Q{n} list {i}: wrapper {w:#x} count {count}, array {arr:#x} length {len} element size {esz}"
+        ));
+        if esz == 0 || esz > 256 {
+            continue;
+        }
+        for k in 0..count.min(24) {
+            let at = arr + g("ARR_DATA") + k * esz;
+            match mem.bytes(at, esz) {
+                Some(b) => {
+                    let hex: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
+                    out.push(format!("Q{n} list {i} [{k}] {at:#x}: {}", hex.join(" ")));
+                }
+                None => {
+                    out.push(format!("Q{n} list {i} [{k}] {at:#x}: unreadable"));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 impl Query {
     pub fn new(path: PathBuf) -> Query {
         Query {
@@ -153,14 +324,21 @@ impl Query {
             pending: VecDeque::new(),
             search: None,
             announced: false,
-            trk: false,
+            requests: Vec::new(),
             #[cfg(test)]
             regions: None,
         }
     }
 
     /// Called every frame: takes new command lines and runs them (one search at a time).
-    pub fn step(&mut self, mem: &dyn Mem, base: usize, out: &mut Vec<String>) {
+    pub fn step(
+        &mut self,
+        mem: &dyn Mem,
+        base: usize,
+        sl: &Layout,
+        t: Option<&TrkLayout>,
+        out: &mut Vec<String>,
+    ) {
         if !self.announced {
             self.announced = true;
             out.push(format!(
@@ -186,6 +364,9 @@ impl Query {
                 ));
                 for h in &s.hits {
                     out.push(format!("Q{} hit at {h:#x}", s.n));
+                    if s.then == Then::SelfDump {
+                        self_dump(mem, t, *h, s.n, out);
+                    }
                 }
             }
         }
@@ -198,7 +379,7 @@ impl Query {
             let Some((n, line)) = self.pending.pop_front() else {
                 break;
             };
-            self.run(mem, base, n, &line, out);
+            self.run(mem, base, sl, t, n, &line, out);
         }
     }
 
@@ -233,6 +414,7 @@ impl Query {
         pattern: Vec<u8>,
         align: usize,
         scope: &str,
+        then: Then,
         out: &mut Vec<String>,
     ) {
         if self.search.is_some() {
@@ -255,6 +437,7 @@ impl Query {
             pattern.len()
         ));
         self.search = Some(Search {
+            then,
             n,
             pattern,
             align: align.max(1),
@@ -266,7 +449,17 @@ impl Query {
         });
     }
 
-    fn run(&mut self, mem: &dyn Mem, base: usize, n: usize, line: &str, out: &mut Vec<String>) {
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        mem: &dyn Mem,
+        base: usize,
+        sl: &Layout,
+        t: Option<&TrkLayout>,
+        n: usize,
+        line: &str,
+        out: &mut Vec<String>,
+    ) {
         let words: Vec<&str> = line.split_whitespace().collect();
         let cmd = words.first().copied().unwrap_or("");
         let arg = |i: usize| words.get(i).copied().and_then(num);
@@ -366,13 +559,111 @@ impl Query {
                     ),
                 };
                 match pattern {
-                    Some(p) if !p.is_empty() => self.start_search(n, p, align, scope, out),
+                    Some(p) if !p.is_empty() => self.start_search(n, p, align, scope, Then::Nothing, out),
                     _ => bad(out),
                 }
             }
-            "trk" => {
-                self.trk = true;
-                out.push(format!("Q{n} running the tracking dump"));
+            "ui" | "veh" | "trk" | "snap" | "dirs" | "prg" => {
+                self.requests.push(cmd.to_owned());
+                out.push(format!("Q{n} running the {cmd} dump"));
+            }
+            "scripts" => match crate::scripts::threads(mem, sl) {
+                Ok(list) => {
+                    for th in list {
+                        out.push(format!(
+                            "Q{n} script thread slot {} id {} name {:08X} program {:08X} object {:#x} statics {:#x} len {:#x}",
+                            th.slot, th.id, th.name, th.program, th.program_ptr, th.base, th.len
+                        ));
+                    }
+                }
+                Err(e) => out.push(format!("Q{n} no script threads: {e}")),
+            },
+            "programs" => match programs(mem, sl, t) {
+                Ok(list) => {
+                    for p in list {
+                        out.push(format!(
+                            "Q{n} program {:08X} object {:#x} statics {:#x}",
+                            p.hash, p.ptr, p.statics
+                        ));
+                    }
+                }
+                Err(e) => out.push(format!("Q{n} {e}")),
+            },
+            "class" | "findself" => {
+                let (Some(hash), Some(id)) = (arg(1), arg(2)) else {
+                    return bad(out);
+                };
+                match class_record(mem, sl, t, hash as u32, id) {
+                    Err(e) => out.push(format!("Q{n} {e}")),
+                    Ok(rec) => {
+                        let key = mem.u64(rec + qry(t, "QRY_REC_KEY").unwrap_or(0x10));
+                        out.push(format!(
+                            "Q{n} class {hash:X} #{id:X} at {rec:#x}, key {}",
+                            key.map_or("unreadable".to_owned(), |k| format!("{k:#x}"))
+                        ));
+                        if cmd == "class" {
+                            dump(mem, rec, qry(t, "QRY_REC_STRIDE").unwrap_or(0x88), n, out);
+                        } else {
+                            self.start_search(n, (rec as u64).to_le_bytes().to_vec(), 8, "", Then::SelfDump, out);
+                        }
+                    }
+                }
+            }
+            "self" => match arg(1) {
+                Some(a) => self_dump(mem, t, a, n, out),
+                None => bad(out),
+            },
+            "chain" => match arg(1) {
+                Some(mut cur) => {
+                    for off in words.iter().skip(2).filter_map(|w| num(w)) {
+                        let next = mem.u64(cur + off);
+                        out.push(format!(
+                            "Q{n} [{cur:#x} + {off:#x}] = {}",
+                            next.map_or("unreadable".to_owned(), |v| format!("{v:#x}"))
+                        ));
+                        match next {
+                            Some(v) => cur = v as usize,
+                            None => break,
+                        }
+                    }
+                }
+                None => bad(out),
+            },
+            "cstr" | "wstr" => match arg(1) {
+                Some(a) => {
+                    let wide = cmd == "wstr";
+                    let bytes = mem.bytes(a, 256).or_else(|| mem.bytes(a, 64)).unwrap_or_default();
+                    let text: String = if wide {
+                        let u: Vec<u16> = bytes
+                            .chunks_exact(2)
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .take_while(|c| *c != 0)
+                            .collect();
+                        String::from_utf16_lossy(&u)
+                    } else {
+                        bytes
+                            .iter()
+                            .take_while(|c| **c != 0)
+                            .map(|&c| if (0x20..0x7F).contains(&c) { c as char } else { '.' })
+                            .collect()
+                    };
+                    out.push(format!("Q{n} {a:#x}: \"{text}\""));
+                }
+                None => bad(out),
+            },
+            "finds" => {
+                let text = line[cmd.len()..].trim();
+                if text.is_empty() {
+                    return bad(out);
+                }
+                let ascii: String = text.bytes().map(|b| format!("{b:02x}")).collect();
+                let wide: String = text
+                    .encode_utf16()
+                    .flat_map(|u| u.to_le_bytes())
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                self.pending.push_front((n, format!("findb {wide} 2")));
+                self.pending.push_front((n, format!("findb {ascii} 1")));
             }
             "note" => out.push(format!("Q{n} NOTE {}", words[1..].join(" "))),
             _ => out.push(format!("Q{n} unknown command: {line} (try `help`)")),
@@ -417,7 +708,7 @@ mod tests {
     fn pump(q: &mut Query, m: &Fake, frames: usize) -> Vec<String> {
         let mut out = Vec::new();
         for _ in 0..frames {
-            q.step(m, 0x1_0000_0000, &mut out);
+            q.step(m, 0x1_0000_0000, &Layout::default(), None, &mut out);
         }
         out
     }
@@ -511,7 +802,158 @@ mod tests {
         pump(&mut q, &m, 11);
         std::fs::write(&path, "trk\nfindb cafeba 8\n").unwrap();
         let out = pump(&mut q, &m, 30).join("\n");
-        assert!(q.trk);
+        assert!(q.requests.iter().any(|r| r == "trk"));
         assert!(out.contains("hit at 0x10010"), "{out}");
+    }
+
+    /// A world with one script thread, a program that imports another, a class record and an
+    /// object of that class with two lists.
+    fn script_world() -> (Fake, Layout, TrkLayout) {
+        let mut m = Fake::default();
+        let w64 = |m: &mut Fake, at: usize, v: u64| m.put(at, &v.to_le_bytes());
+        let w32 = |m: &mut Fake, at: usize, v: u32| m.put(at, &v.to_le_bytes());
+        m.put(0x9000, &vec![0u8; 0x200]);
+        m.put(0xA000, &vec![0u8; 0x1000]);
+        // thread table: cell 0x1000 -> array 0x2000, count cell 0x1008
+        w64(&mut m, 0x1000, 0x2000);
+        m.put(0x1008, &1u16.to_le_bytes());
+        w64(&mut m, 0x2000, 0x3000);
+        // thread object 0x3000: id +0x10, state +0x14, program +0x18, statics +0x20, name +0x28
+        w32(&mut m, 0x3010, 7);
+        m.put(0x3014, &[2]);
+        w64(&mut m, 0x3018, 0x4000);
+        w64(&mut m, 0x3020, 0x5000);
+        w32(&mut m, 0x3028, 0xAAAA_0001);
+        // main program 0x4000: hash +0x10, len +0x30, imports count +0x44 table +0x48
+        w32(&mut m, 0x4010, 0xAAAA_0001);
+        w32(&mut m, 0x4030, 0x100);
+        w32(&mut m, 0x4044, 2);
+        w64(&mut m, 0x4048, 0x7000);
+        // import 0: the main program itself, import 1: program 0E8E47D1 at 0x8000, statics +0x40
+        w64(&mut m, 0x7000, 0x4000);
+        w32(&mut m, 0x7008, 0xAAAA_0001);
+        w64(&mut m, 0x7018, 0x8000);
+        w32(&mut m, 0x7020, 0x0E8E_47D1);
+        w32(&mut m, 0x7024, 0x40);
+        // records of 0x8000: base +0x38 -> 0x9000, stride 0x88; class 2 at 0x9110, key +0x10
+        w64(&mut m, 0x8038, 0x9000);
+        w64(&mut m, 0x9110 + 0x10, 0x7181_1ED2_71AA_55BA);
+        // an object at 0xA000 of that class: header, wrapper at +8 with array, manager at +0x38
+        w64(&mut m, 0xA000, 0x9110);
+        w64(&mut m, 0xA008, 0xB000); // wrapper: array +8, count +16
+        w64(&mut m, 0xB008, 0xC000);
+        w32(&mut m, 0xB010, 2);
+        w32(&mut m, 0xC008, 2); // array length +8, element size +16, data +40
+        w32(&mut m, 0xC010, 8);
+        w64(&mut m, 0xC028, 0x1111);
+        w64(&mut m, 0xC030, 0x2222);
+        w64(&mut m, 0xA038, 0xD000);
+        let sl = Layout {
+            threads: 0x1000,
+            count: 0x1008,
+            id: 0x10,
+            state: 0x14,
+            program: 0x18,
+            statics: 0x20,
+            name: 0x28,
+            program_len: 0x30,
+            program_hash: 0x10,
+            ..Layout::default()
+        };
+        let mut map = std::collections::HashMap::new();
+        for (k, v) in [
+            ("QRY_PRG_IMPORT_COUNT", 0x44usize),
+            ("QRY_PRG_IMPORT_TABLE", 0x48),
+            ("QRY_IMPORT_STRIDE", 0x18),
+            ("QRY_IMPORT_HASH", 8),
+            ("QRY_IMPORT_STATICS", 12),
+            ("QRY_PRG_RECORDS", 0x38),
+            ("QRY_REC_STRIDE", 0x88),
+            ("QRY_REC_KEY", 0x10),
+            ("QRY_ARR_LEN", 8),
+            ("SELF_LISTS", 8),
+            ("SELF_LIST_STEP", 8),
+            ("SELF_MANAGER", 0x38),
+            ("WRAP_ARRAY", 8),
+            ("WRAP_COUNT", 0x10),
+            ("ARR_ELEM_SIZE", 0x10),
+            ("ARR_DATA", 0x28),
+        ] {
+            map.insert(k.to_owned(), v);
+        }
+        (m, sl, TrkLayout::from_map_optional(&map, 0x1_0000_0000))
+    }
+
+    #[test]
+    fn programs_classes_and_the_tracking_object_are_found_through_the_script_structures() {
+        let (m, sl, t) = script_world();
+        let (mut q, path) = query();
+        q.regions = Some(vec![(0xA000, 0x1000)]);
+        let mut out = Vec::new();
+        for _ in 0..11 {
+            q.step(&m, 0x1_0000_0000, &sl, Some(&t), &mut out);
+        }
+        std::fs::write(
+            &path,
+            "scripts\nprograms\nclass 0E8E47D1 2\nfindself 0E8E47D1 2\nchain A000 8 8\nfinds ab\n",
+        )
+        .unwrap();
+        for _ in 0..40 {
+            q.step(&m, 0x1_0000_0000, &sl, Some(&t), &mut out);
+        }
+        let text = out.join("\n");
+        assert!(
+            text.contains("Q1 script thread slot 0 id 7 name AAAA0001"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Q2 program AAAA0001 object 0x4000 statics 0x5000"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Q2 program 0E8E47D1 object 0x8000 statics 0x5040"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Q3 class E8E47D1 #2 at 0x9110, key 0x71811ed271aa55ba"),
+            "{text}"
+        );
+        assert!(text.contains("Q4 hit at 0xa000"), "{text}");
+        assert!(
+            text.contains(
+                "Q4 list 0: wrapper 0xb000 count 2, array 0xc000 length 2 element size 8"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("Q4 list 0 [1] 0xc030: 22 22 00 00"), "{text}");
+        assert!(text.contains("Q4 manager 0xd000"), "{text}");
+        assert!(text.contains("Q5 [0xa000 + 0x8] = 0xb000"), "{text}");
+        assert!(text.contains("Q5 [0xb000 + 0x8] = 0xc000"), "{text}");
+        // finds queues two searches: the ASCII one and the UTF-16 one
+        assert_eq!(text.matches("Q6 searching").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn missing_entries_are_named_and_dumps_are_requested_by_name() {
+        let (m, sl, _) = script_world();
+        let (mut q, path) = query();
+        let mut out = Vec::new();
+        for _ in 0..11 {
+            q.step(&m, 0x1_0000_0000, &sl, None, &mut out);
+        }
+        std::fs::write(&path, "programs\nself A000\nui\nveh\n").unwrap();
+        for _ in 0..30 {
+            q.step(&m, 0x1_0000_0000, &sl, None, &mut out);
+        }
+        let text = out.join("\n");
+        assert!(
+            text.contains("Q1 [layout] entries missing: QRY_PRG_IMPORT_COUNT"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Q2 [layout] entries missing: SELF_LISTS"),
+            "{text}"
+        );
+        assert_eq!(q.requests, vec!["ui".to_owned(), "veh".to_owned()]);
     }
 }
