@@ -108,15 +108,24 @@ fn dump_one(mem: &dyn Mem, prog: usize, slot: u32, id: u32) -> Option<(Vec<u8>, 
     Some((out, line, name))
 }
 
-/// Writes `estates-prg-NN.bin` with every distinct program of the running threads.
-pub fn dump(mem: &dyn Mem, l: &Layout, dir: &Path, out: &mut Vec<String>) {
+/// Writes `estates-prg-NN.bin` with every distinct program of the running threads that is not in
+/// `seen` yet, and adds the written ones to `seen`. With `quiet` nothing is logged when there is
+/// nothing new.
+pub fn dump(
+    mem: &dyn Mem,
+    l: &Layout,
+    dir: &Path,
+    seen: &mut Vec<u32>,
+    quiet: bool,
+    out: &mut Vec<String>,
+) {
     let Some(array) = mem.u64(l.threads).filter(|p| *p != 0) else {
         out.push("PROGRAMS the thread table does not exist yet".into());
         return;
     };
     let count = mem.u16(l.count).unwrap_or(0) as usize;
     let mut file = Vec::new();
-    let mut seen = Vec::new();
+    let mut fresh = Vec::new();
     for slot in 0..count.min(4096) {
         let Some(t) = mem.u64(array as usize + slot * 8).map(|p| p as usize) else {
             continue;
@@ -128,19 +137,28 @@ pub fn dump(mem: &dyn Mem, l: &Layout, dir: &Path, out: &mut Vec<String>) {
             continue;
         };
         let id = mem.u32(t + l.id).unwrap_or(0);
-        if let Some((bytes, line, name)) = dump_one(mem, prog as usize, slot as u32, id) {
-            if seen.contains(&name) {
+        // the cheap check first: a program that is already copied costs one read per tick
+        if let Some(name) = mem.u32(prog as usize + NAME) {
+            if seen.contains(&name) || fresh.contains(&name) {
                 continue;
             }
-            seen.push(name);
+        }
+        if let Some((bytes, line, name)) = dump_one(mem, prog as usize, slot as u32, id) {
+            if seen.contains(&name) || fresh.contains(&name) {
+                continue;
+            }
+            fresh.push(name);
             out.push(line);
             file.extend_from_slice(&bytes);
         }
     }
     if file.is_empty() {
-        out.push("PROGRAMS no program could be read".into());
+        if !quiet {
+            out.push("PROGRAMS no new program could be read".into());
+        }
         return;
     }
+    seen.extend(fresh);
     let mut n = 1;
     while dir.join(format!("estates-prg-{n:02}.bin")).exists() {
         n += 1;
@@ -232,7 +250,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("estates-prg-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut out = Vec::new();
-        dump(&m, &layout(), &dir, &mut out);
+        let mut seen = Vec::new();
+        dump(&m, &layout(), &dir, &mut seen, false, &mut out);
+        assert_eq!(seen, vec![0xAABB_CCDD]);
         assert_eq!(out.len(), 2, "{out:?}");
         // key = name ^ ror32(integrity, 12) = name ^ name
         assert!(
@@ -256,7 +276,9 @@ mod tests {
         // header 4 + 5 words, then six sections of 8 bytes of framing
         assert_eq!(file.len(), 4 + 20 + 6 * 8 + HEADER + 100 + 4096);
         let mut again = Vec::new();
-        dump(&m, &layout(), &dir, &mut again);
+        dump(&m, &layout(), &dir, &mut seen, true, &mut again);
+        assert!(again.is_empty(), "nothing new: {again:?}");
+        dump(&m, &layout(), &dir, &mut Vec::new(), true, &mut again);
         assert!(again.last().unwrap().contains("estates-prg-02.bin"));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -264,7 +286,14 @@ mod tests {
     #[test]
     fn a_missing_thread_table_is_reported() {
         let mut out = Vec::new();
-        dump(&Fake::default(), &layout(), Path::new("."), &mut out);
+        dump(
+            &Fake::default(),
+            &layout(),
+            Path::new("."),
+            &mut Vec::new(),
+            false,
+            &mut out,
+        );
         assert_eq!(
             out,
             vec!["PROGRAMS the thread table does not exist yet".to_owned()]

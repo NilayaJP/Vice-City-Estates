@@ -284,6 +284,9 @@ pub struct Plan {
     ui_last: Option<std::collections::BTreeSet<u32>>,
     veh: Option<crate::vehicles::VehLayout>,
     veh_dump: crate::vehicles::Dumper,
+    /// After the first program dump: the programs already written, and a frame counter.
+    prg_seen: Option<Vec<u32>>,
+    prg_frames: u32,
 }
 
 impl Plan {
@@ -296,6 +299,8 @@ impl Plan {
             ui_last: None,
             veh: None,
             veh_dump: crate::vehicles::Dumper::new(),
+            prg_seen: None,
+            prg_frames: 0,
         }
     }
 
@@ -341,7 +346,15 @@ impl Plan {
                 Some(l) => crate::ui_probe::snapshot(mem, l, &mut self.ui_last, out),
                 None => out.push("UI snapshot: the [layout] entries for it are missing".into()),
             },
-            Some(Action::Programs) => crate::programs::dump(mem, l, &self.dir, out),
+            Some(Action::Programs) => {
+                // the key dumps everything and then keeps watching for programs that start later
+                let mut seen = Vec::new();
+                crate::programs::dump(mem, l, &self.dir, &mut seen, false, out);
+                self.prg_seen = Some(seen);
+                out.push(
+                    "PROGRAMS watching: programs that start later are copied as they appear".into(),
+                );
+            }
             Some(Action::Vehicles) => match &self.veh {
                 Some(v) => {
                     let statics: Vec<(usize, usize)> = threads(mem, l)
@@ -361,7 +374,15 @@ impl Plan {
                 ));
                 self.notes += 1;
             }
-            None => {}
+            None => {
+                if let Some(seen) = &mut self.prg_seen {
+                    self.prg_frames += 1;
+                    if self.prg_frames >= 30 {
+                        self.prg_frames = 0;
+                        crate::programs::dump(mem, l, &self.dir, seen, true, out);
+                    }
+                }
+            }
         }
     }
 
