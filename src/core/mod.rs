@@ -15,6 +15,7 @@ pub mod events;
 pub mod market;
 pub mod menu;
 pub mod options;
+pub mod parking;
 pub mod persist;
 pub mod skip;
 pub mod state;
