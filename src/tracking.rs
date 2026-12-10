@@ -256,15 +256,36 @@ pub fn dump_into(
         handles.len()
     ));
     if handles.is_empty() {
-        // what the first candidates hold at the table pointer, to find the right place offline
-        for &b in tls_blocks.iter().take(8) {
-            let at = mem.u64(b + l.g("TLS_H"));
+        // every candidate whose table pointer looks like a pointer: what is behind it, to find
+        // the right place offline
+        let mut shown = 0;
+        for &b in tls_blocks {
+            let Some(h) = mem.u64(b + l.g("TLS_H")).filter(|p| plausible(*p)) else {
+                continue;
+            };
+            if shown >= 24 {
+                break;
+            }
+            shown += 1;
+            let h = h as usize;
             out.push(format!(
-                "TRK candidate block {b:#x}: table pointer cell = {}",
-                at.map_or("unreadable".to_owned(), |v| format!("{v:#x}"))
+                "TRK candidate block {b:#x}: table pointer {h:#x}, slots cell {}, stride cell {}",
+                mem.u64(h + l.g("TLS_SLOTS"))
+                    .map_or("unreadable".to_owned(), |v| format!("{v:#x}")),
+                mem.u32(h + l.g("TLS_STRIDE"))
+                    .map_or("unreadable".to_owned(), |v| format!("{v}")),
             ));
-            file.copy(mem, T_TLS, b + l.g("TLS_H") - 0x40, 0x100);
+            file.copy(mem, T_TLS, b + l.g("TLS_H") - 0x10, 0x20);
+            file.copy(
+                mem,
+                T_TLS,
+                h + l.g("TLS_SPAN") - 0x20,
+                l.g("TLS_SPAN_LEN") + 0x100,
+            );
         }
+        out.push(format!(
+            "TRK {shown} candidate(s) with a pointer at the table cell"
+        ));
     }
     for (h, hd) in &handles {
         out.push(format!(
