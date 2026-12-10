@@ -68,6 +68,8 @@ pub struct Controller {
     frozen: bool,
     rivals: Vec<String>,
     notices: Vec<Msg>,
+    /// Forced sales whose payout the game refused; told once, retried every tick.
+    payout_pending: Vec<String>,
 }
 
 impl Controller {
@@ -111,6 +113,7 @@ impl Controller {
             frozen,
             rivals,
             notices,
+            payout_pending: Vec::new(),
         }
     }
 
@@ -428,14 +431,27 @@ impl Controller {
             }
         }
         match payout {
-            Some(payout) => {
-                if payout > 0 && !host.credit(payout) {
-                    self.say(host, Msg::ChargeFailed);
-                }
-                self.say(host, Msg::ForcedSale { name, payout });
-            }
+            Some(payout) => self.say(host, Msg::ForcedSale { name, payout }),
             None => self.say(host, Msg::Evicted { name }),
         }
+    }
+
+    /// Credits the payout of a prepared forced sale, then records it and evicts. If the game
+    /// refuses the credit the property stays (nothing is lost) and the sale is retried on the
+    /// next tick; the player is told once. Returns true when the sale went through.
+    fn finish_forced_sale(&mut self, host: &mut dyn Host, id: &str, payout: i64) -> bool {
+        if payout > 0 && !host.credit(payout) {
+            if !self.payout_pending.iter().any(|x| x == id) {
+                self.payout_pending.push(id.to_string());
+                let name = self.name(id);
+                self.say(host, Msg::PayoutPending { name });
+            }
+            return false;
+        }
+        self.payout_pending.retain(|x| x != id);
+        self.state.commit_forced_sale(id);
+        self.evict(host, id, Some(payout));
+        true
     }
 
     fn do_work(&mut self, host: &mut dyn Host, work: Result<Work, Refusal>) -> Result<(), Refusal> {
@@ -571,9 +587,23 @@ impl Controller {
             return;
         }
         let Some(today) = host.today() else { return };
+        let mut changed = false;
+        // forced sales prepared earlier whose payout did not go through yet
+        let pending: Vec<String> = self
+            .state
+            .owned
+            .iter()
+            .filter(|o| self.state.in_forced_sale(&o.id))
+            .map(|o| o.id.clone())
+            .collect();
+        for id in pending {
+            if let Some(payout) = self.state.prepare_forced_sale(&self.catalog, &id) {
+                changed |= self.finish_forced_sale(host, &id, payout);
+            }
+        }
         let before = self.state.last_month;
         let bills = self.state.advance(&self.catalog, &self.options, today);
-        let mut changed = before != self.state.last_month;
+        changed |= before != self.state.last_month;
         for bill in bills {
             if !self.state.still_due(&bill) {
                 continue; // the property was lost earlier in this batch
@@ -598,7 +628,9 @@ impl Controller {
                 }
                 Settled::Missed(n) => self.say(host, Msg::MissedPayment { name, in_a_row: n }),
                 Settled::Unpaid => {}
-                Settled::ForcedSale { id, payout } => self.evict(host, &id, Some(payout)),
+                Settled::ForcedSale { id, payout } => {
+                    self.finish_forced_sale(host, &id, payout);
+                }
                 Settled::Evicted { id } => self.evict(host, &id, None),
             }
             changed = true;
@@ -673,6 +705,7 @@ pub mod tests {
         pub vehicles: Vec<Tracked>,
         pub refuse_enter: bool,
         pub refuse_move: bool,
+        pub refuse_credit: bool,
         /// Every vehicle move the mod asked for: (key, target, done).
         pub moves: Vec<(u32, [f32; 3], bool)>,
     }
@@ -684,6 +717,7 @@ pub mod tests {
                 vehicles: Vec::new(),
                 refuse_enter: false,
                 refuse_move: false,
+                refuse_credit: false,
                 moves: Vec::new(),
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
@@ -712,6 +746,9 @@ pub mod tests {
             true
         }
         fn credit(&mut self, amount: i64) -> bool {
+            if self.refuse_credit {
+                return false;
+            }
             self.money += amount;
             true
         }
@@ -1233,6 +1270,45 @@ pub mod tests {
             "{paid} vs {rough}"
         );
         assert!(h.notes.iter().any(|n| n.contains("sold")), "{:?}", h.notes);
+    }
+
+    #[test]
+    fn a_refused_payout_keeps_the_property_and_is_retried() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.tick(&mut h);
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        h.refuse_charge = true;
+        h.refuse_credit = true;
+        for m in 6..=9 {
+            h.date = GameDate::new(2026, m, 10).unwrap();
+            c.tick(&mut h);
+        }
+        assert!(c.state.in_forced_sale("loft_01"), "kept while unpaid");
+        let money = h.money;
+        c.tick(&mut h);
+        c.tick(&mut h);
+        let pending = |h: &FakeHost| {
+            h.notes
+                .iter()
+                .filter(|n| n.contains("could not be paid"))
+                .count()
+        };
+        assert_eq!(pending(&h), 1, "said once: {:?}", h.notes);
+        assert_eq!(h.money, money);
+        h.refuse_credit = false;
+        c.tick(&mut h);
+        assert!(
+            c.state.owned.is_empty(),
+            "sold once the payout went through"
+        );
+        let paid = h.money - money;
+        assert!(paid > 0);
+        assert!(h
+            .notes
+            .iter()
+            .any(|n| n.contains("The bank sold Downtown Loft")));
+        c.tick(&mut h);
+        assert_eq!(h.money - money, paid, "paid once");
     }
 
     #[test]

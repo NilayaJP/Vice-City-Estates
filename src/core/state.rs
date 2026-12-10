@@ -199,7 +199,8 @@ pub enum Settled {
         id: String,
     },
     /// Too many missed payments by an owner: the bank sold the property and pays out what is
-    /// left after the loan and the agent (`payout`, to be credited by the game side).
+    /// left after the loan and the agent (`payout`). Prepared only: the property stays until the
+    /// game side has credited the payout and called `commit_forced_sale`.
     ForcedSale {
         id: String,
         payout: i64,
@@ -631,8 +632,26 @@ impl State {
     pub fn still_due(&self, bill: &Bill) -> bool {
         match bill.kind {
             BillKind::Lease => self.lease(&bill.id).is_some(),
-            _ => self.owned(&bill.id).is_some(),
+            _ => self.owned(&bill.id).is_some() && !self.in_forced_sale(&bill.id),
         }
+    }
+
+    /// The owner missed more months than the grace allows: the bank sells the property as soon
+    /// as the payout is credited. Nothing more is billed for it meanwhile.
+    pub fn in_forced_sale(&self, id: &str) -> bool {
+        self.owned(id)
+            .is_some_and(|o| o.arrears > economy::GRACE_MONTHS)
+    }
+
+    /// The payout of a pending forced sale (`None` if there is none): credit it, then
+    /// `commit_forced_sale`.
+    pub fn prepare_forced_sale(&self, catalog: &Catalog, id: &str) -> Option<i64> {
+        self.in_forced_sale(id)
+            .then(|| self.forced_sale_payout(catalog, id))
+    }
+
+    pub fn commit_forced_sale(&mut self, id: &str) {
+        self.owned.retain(|o| o.id != id);
     }
 
     /// What the bank pays an evicted owner: the sale value minus the loan and the agent's cut.
@@ -712,8 +731,8 @@ impl State {
         o.arrears += 1;
         let n = o.arrears;
         if n > economy::GRACE_MONTHS {
+            // prepared only: the game side credits the payout, then `commit_forced_sale`
             let payout = self.forced_sale_payout(catalog, &bill.id);
-            self.owned.retain(|x| x.id != bill.id);
             return Settled::ForcedSale {
                 id: bill.id.clone(),
                 payout,
@@ -1084,7 +1103,18 @@ mod tests {
                 }
             ]
         );
+        // prepared only: the property stays until the payout is credited
+        assert!(s.in_forced_sale("loft_01"));
+        assert_eq!(s.prepare_forced_sale(&c, "loft_01"), Some(payout));
+        assert!(
+            s.advance(&c, &o, date(2026, 6))
+                .iter()
+                .all(|b| !s.still_due(b)),
+            "nothing more is billed while the sale is pending"
+        );
+        s.commit_forced_sale("loft_01");
         assert!(s.owned.is_empty());
+        assert_eq!(s.prepare_forced_sale(&c, "loft_01"), None);
     }
 
     #[test]
@@ -1255,7 +1285,7 @@ mod tests {
             .filter(|r| matches!(r, Settled::ForcedSale { .. }))
             .count();
         assert_eq!((evictions, sales), (1, 1));
-        assert!(s.leases.is_empty() && s.owned.is_empty());
+        assert!(s.leases.is_empty() && s.in_forced_sale("fixer_09"));
         // settling a bill of a property that is gone books nothing and evicts nothing
         let before = s.clone();
         for b in &bills {

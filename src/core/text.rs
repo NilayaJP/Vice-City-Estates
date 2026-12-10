@@ -54,6 +54,10 @@ pub enum Msg {
         name: String,
         payout: i64,
     },
+    /// The payout of a forced sale could not be credited; the property stays until it can.
+    PayoutPending {
+        name: String,
+    },
     /// A renter lost the lease after too many missed rents.
     Evicted {
         name: String,
@@ -152,6 +156,10 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
         Msg::ForcedSale { name, payout } => pick(
             format!("The bank sold {name} because of the missed payments. You receive {} after the loan and the fees.", money(*payout)),
             format!("Die Bank hat {name} wegen der ausgebliebenen Zahlungen verkauft. Du erhältst {} nach Kredit und Gebühren.", money(*payout)),
+        ),
+        Msg::PayoutPending { name } => pick(
+            format!("The bank is selling {name}, but the payout could not be paid yet; it will try again."),
+            format!("Die Bank verkauft {name}, aber die Auszahlung ging noch nicht durch; sie versucht es erneut."),
         ),
         Msg::Evicted { name } => pick(
             format!("You were evicted from {name}. The deposit is kept."),
@@ -357,6 +365,7 @@ mod tests {
                 payout: 5,
             },
             Msg::Evicted { name: "A".into() },
+            Msg::PayoutPending { name: "A".into() },
             Msg::CarsLeftBehind {
                 name: "A".into(),
                 count: 2,
