@@ -75,7 +75,13 @@ Assistant's calls (proposals, to be checked): unlimited viewing, buying from ins
 
 ## Open items and risks
 
-- Which houses exist as interiors and which are lived in by non-player characters. The next run lists the loaded interiors read-only. Residents may have to be removed; whether that is possible is unchecked.
+- Which houses exist as interiors and which are lived in by non-player characters. **Answered in part by the first interior run (2026-12-10, no game data recorded here):** the game keeps a world-wide pool of several thousand interior records, many of them named like houses, apartments and mansions. Findings from walking and moving the player into samples:
+  - A building is several records (foyer, rooms, floors, roof); all of them are loaded when the player is near.
+  - Moving the player by position into an interior works only when its floor is loaded; otherwise the player falls through the world.
+  - Some house interiors are furnished, empty and have **no usable door**: the player can be placed inside but cannot walk out. Others are public buildings with staff, and some real walk-in houses exist that the game does not sell.
+  - Moving the player out of such an interior to the open air at the height of the interior fell through the world: the way out must be found, not guessed.
+  - So "is it usable" cannot be read from the pool; the offered list comes from supervised visits (usable yes, no, unclear), kept in the private catalog.
+  - Consequences for the design: a house with a real door needs only the menu (the interior under the player is found by its bounds); a house without a door needs a safe way in and out, still to be found by static analysis first. Moving the player outdoors (eviction) is proven only for ground the game has loaded.
 - Moving an unoccupied or far away parked car (needed for eviction) is unproven. Fallback: leave the car and say where it is.
 - Whether a car physically fits into a house's garage depends on the building; the search notes it per house.
 - The money display (bank figure) may not refresh right after a charge; a known open point.
