@@ -297,6 +297,7 @@ pub struct Plan {
     prg_frames: u32,
     trk: Option<crate::tracking::TrkLayout>,
     trk_scan: Option<crate::tracking::Scanner>,
+    fleet: crate::fleet::Fleet,
     query: crate::query::Query,
 }
 
@@ -315,6 +316,7 @@ impl Plan {
             prg_frames: 0,
             trk: None,
             trk_scan: None,
+            fleet: Default::default(),
             query: crate::query::Query::new(dir_for_query),
         }
     }
@@ -415,6 +417,9 @@ impl Plan {
             None => {
                 let base = self.trk.as_ref().map_or(0, |t| t.base());
                 self.query.step(mem, base, l, self.trk.as_ref(), out);
+                if crate::fleet::Fleet::wanted(self.trk.as_ref()) {
+                    self.fleet.step(mem, l, self.trk.as_ref(), out);
+                }
                 for r in std::mem::take(&mut self.query.requests) {
                     let action = match r.as_str() {
                         "ui" => Action::Ui,

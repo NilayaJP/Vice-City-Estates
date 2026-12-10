@@ -14,6 +14,7 @@ mod canvas;
 mod config;
 mod core;
 #[allow(dead_code)] // not wired to the game yet: tested offline first
+mod fleet;
 mod gate;
 #[allow(dead_code)] // not wired to the game yet: tested offline first
 mod gfx;

@@ -48,7 +48,7 @@ enum Then {
     SelfDump,
 }
 
-struct Search {
+pub(crate) struct Search {
     then: Then,
     n: usize,
     pattern: Vec<u8>,
@@ -61,8 +61,28 @@ struct Search {
 }
 
 impl Search {
+    /// A search for `pattern` over `regions`.
+    pub(crate) fn new(pattern: Vec<u8>, align: usize, regions: Vec<(usize, usize)>) -> Search {
+        Search {
+            then: Then::Nothing,
+            n: 0,
+            pattern,
+            align: align.max(1),
+            regions,
+            region: 0,
+            offset: 0,
+            hits: Vec::new(),
+            scanned: 0,
+        }
+    }
+
+    /// The addresses found so far.
+    pub(crate) fn hits(&self) -> &[usize] {
+        &self.hits
+    }
+
     /// Looks through a little more memory; true when done (all scanned or enough hits).
-    fn advance(&mut self, mem: &dyn Mem) -> bool {
+    pub(crate) fn advance(&mut self, mem: &dyn Mem) -> bool {
         let started = std::time::Instant::now();
         let mut left = SCAN_BYTES;
         while left > 0
@@ -158,11 +178,11 @@ fn dump(mem: &dyn Mem, addr: usize, len: usize, n: usize, out: &mut Vec<String>)
     }
 }
 
-fn qry(t: Option<&TrkLayout>, name: &str) -> Option<usize> {
+pub(crate) fn qry(t: Option<&TrkLayout>, name: &str) -> Option<usize> {
     t.and_then(|t| t.opt(name))
 }
 
-fn missing(t: Option<&TrkLayout>, names: &[&str]) -> Result<(), String> {
+pub(crate) fn missing(t: Option<&TrkLayout>, names: &[&str]) -> Result<(), String> {
     let gone: Vec<&str> = names
         .iter()
         .copied()
@@ -231,7 +251,7 @@ fn programs(mem: &dyn Mem, sl: &Layout, t: Option<&TrkLayout>) -> Result<Vec<Pro
 }
 
 /// The class record `id` of the program with this hash.
-fn class_record(
+pub(crate) fn class_record(
     mem: &dyn Mem,
     sl: &Layout,
     t: Option<&TrkLayout>,
