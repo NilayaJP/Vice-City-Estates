@@ -185,7 +185,6 @@ extern "system" {
     fn IsIconic(hwnd: *mut c_void) -> i32;
     fn GetClientRect(hwnd: *mut c_void, rect: *mut RectRec) -> i32;
     fn ClientToScreen(hwnd: *mut c_void, p: *mut Point) -> i32;
-    fn GetForegroundWindow() -> *mut c_void;
     fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
     fn GetWindow(hwnd: *mut c_void, cmd: u32) -> *mut c_void;
     fn GetClassNameW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
@@ -346,8 +345,6 @@ unsafe extern "system" fn collect(hwnd: *mut c_void, param: isize) -> i32 {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let area = w as i64 * h as i64;
         if w > 0 && h > 0 && found.best.as_ref().map_or(true, |(a, _)| area > *a) {
-            let mut fg_pid = 0u32;
-            GetWindowThreadProcessId(GetForegroundWindow(), &mut fg_pid);
             found.best = Some((
                 area,
                 GameView {
@@ -355,7 +352,7 @@ unsafe extern "system" fn collect(hwnd: *mut c_void, param: isize) -> i32 {
                     y: origin.y,
                     w,
                     h,
-                    foreground: fg_pid == pid,
+                    foreground: crate::win::own_window_in_front(),
                     minimized: IsIconic(hwnd) != 0,
                 },
             ));

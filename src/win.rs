@@ -10,6 +10,7 @@ extern "system" {
     fn FlushInstructionCache(process: *mut c_void, addr: *const c_void, size: usize) -> i32;
     fn GetCurrentProcess() -> *mut c_void;
     fn GetCurrentThreadId() -> u32;
+    fn GetCurrentProcessId() -> u32;
     fn QueryPerformanceCounter(out: *mut i64) -> i32;
     fn QueryPerformanceFrequency(out: *mut i64) -> i32;
 }
@@ -17,6 +18,8 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn GetAsyncKeyState(vk: i32) -> i16;
+    fn GetForegroundWindow() -> *mut c_void;
+    fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
 }
 
 pub fn thread_id() -> u32 {
@@ -38,10 +41,20 @@ pub fn qpc_frequency() -> i64 {
     v.max(1)
 }
 
-/// Whether the key is down right now.
+/// Whether the key is down right now, system-wide: count it only while [`own_window_in_front`].
 pub fn key_down(vk: i32) -> bool {
     // SAFETY: no pointers.
     unsafe { GetAsyncKeyState(vk) < 0 }
+}
+
+/// Whether the window in front belongs to this process (and not to a program the player
+/// switched to: keys typed there must not reach the mod).
+pub fn own_window_in_front() -> bool {
+    let mut pid = 0u32;
+    // SAFETY: a valid out pointer; for no foreground window the call leaves it 0.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    // SAFETY: no arguments.
+    pid != 0 && pid == unsafe { GetCurrentProcessId() }
 }
 
 /// The folder of this DLL, from an address inside it.

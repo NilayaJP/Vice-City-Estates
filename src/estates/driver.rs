@@ -28,8 +28,11 @@ pub struct Frame {
     pub ready: bool,
     /// The game clock is paused (a pause menu).
     pub paused: bool,
-    /// The menu keys down now: toggle, up, down, select, back.
+    /// The menu keys down now: toggle, up, down, select, back. Read system-wide, so they count
+    /// only while `focused`.
     pub keys: [bool; 5],
+    /// A window of the game's process is in front.
+    pub focused: bool,
 }
 
 /// The pieces the menu draws with and locks the input through.
@@ -83,7 +86,12 @@ impl Driver {
         parts: MenuParts<'_>,
         out: &mut Vec<String>,
     ) {
-        let input = self.keys.edges(f.keys);
+        // the reader still sees the keys, so a key held while the game comes back is no press
+        let mut input = self.keys.edges(f.keys);
+        if !f.focused {
+            input = Inputs::default();
+            self.menu.close();
+        }
         if !f.ready {
             self.ready_since = None;
             let since = *self.not_ready_since.get_or_insert(f.now);
@@ -238,6 +246,8 @@ mod tests {
         mem: crate::gate::tests::Fake,
         display: FakeDisplay,
         out: Vec<String>,
+        /// Whether the game's window is in front (keys typed elsewhere must not count).
+        focused: bool,
     }
 
     impl Rig {
@@ -252,6 +262,7 @@ mod tests {
                 mem: world(&[0x03, 0x02]),
                 display: FakeDisplay::default(),
                 out: Vec::new(),
+                focused: true,
             }
         }
 
@@ -268,6 +279,7 @@ mod tests {
                     ready,
                     paused,
                     keys,
+                    focused: self.focused,
                 },
                 &mut self.h,
                 parts,
@@ -332,6 +344,32 @@ mod tests {
         r.step(200, false, false, [false; 5]);
         assert!(!r.d.menu_open() && !r.gate.locked());
         assert!(*r.display.hides.borrow() >= 1);
+    }
+
+    #[test]
+    fn keys_typed_into_another_window_do_nothing_and_the_menu_closes() {
+        let mut r = Rig::new();
+        r.focused = false;
+        r.press_toggle(0);
+        assert!(
+            !r.d.menu_open(),
+            "a key typed elsewhere does not open the menu"
+        );
+        r.focused = true;
+        r.press_toggle(100);
+        assert!(r.d.menu_open() && r.gate.locked());
+        // the player switches away with the menu open: closed, input given back
+        r.focused = false;
+        r.step(200, true, false, [false, false, false, true, false]);
+        assert!(!r.d.menu_open() && !r.gate.locked());
+        assert!(*r.display.hides.borrow() >= 1);
+        // a key still held when the game comes back to the front is not a fresh press
+        r.step(216, true, false, [true, false, false, false, false]);
+        r.focused = true;
+        r.step(232, true, false, [true, false, false, false, false]);
+        assert!(!r.d.menu_open());
+        // the rules go on in the background
+        assert!(r.d.last_logic.is_some());
     }
 
     #[test]

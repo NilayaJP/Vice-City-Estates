@@ -64,6 +64,7 @@ impl Inner {
             now,
             ready,
             paused,
+            focused: crate::win::own_window_in_front(),
             keys: [
                 down(keys.toggle),
                 down(keys.up),

@@ -214,8 +214,10 @@ pub fn on_frame() {
     };
     let now = active.start.elapsed().as_millis() as u64;
     let mut press = None;
+    // the keys are read system-wide: typed into another program they do not count
+    let front = crate::win::own_window_in_front();
     for (i, (vk, what)) in KEYS.iter().enumerate() {
-        if crate::win::key_down(*vk) {
+        if front && crate::win::key_down(*vk) {
             let fresh = active.last_down[i].map_or(true, |t| now.saturating_sub(t) > DEBOUNCE_MS);
             if fresh && press.is_none() {
                 press = Some(*what);
