@@ -3,6 +3,10 @@
 //! target is probed until it is there (or 10 seconds pass, then nothing is moved), the player is
 //! put there, and two seconds later the end position is checked against what the move was for.
 //!
+//! A move that ends somewhere it should not (the player fell, landed outside the box) puts the
+//! player back where it started, through the same wait for the ground, and still counts as failed.
+//! The player is looked up every frame: a different one (death, a vehicle) stops the move.
+//!
 //! Only one move runs at a time. Its outcome ([`MoveState`]) stays readable until the next move
 //! starts, which is what [`crate::core::controller::Host::move_state`] wants.
 
@@ -19,7 +23,8 @@ const SECOND_REQUEST_MS: u64 = 2_500;
 const TIMEOUT_MS: u64 = 10_000;
 const SETTLE_CHECK_MS: u64 = 300;
 const SETTLE_END_MS: u64 = 2_000;
-/// The game puts an entity a little higher than asked; offsets in this range are corrected once.
+/// The game puts an entity a little higher than asked; offsets in this range are corrected once
+/// per move (the correction starts at zero for every move).
 const BIAS_MIN: f32 = 0.2;
 const BIAS_MAX: f32 = 3.0;
 /// "At the target": this close on the ground plane, and this close in height.
@@ -69,13 +74,36 @@ struct Job {
     second_request: bool,
     moved_at: Option<u64>,
     checked: bool,
+    z_bias: f32,
+    /// Where the move started, to go back to when it fails (`None`: unknown, or this is the way
+    /// back itself).
+    origin: Option<[f32; 3]>,
+    /// This move puts the player back after a failed one.
+    back: bool,
+}
+
+impl Job {
+    fn new(target: [f32; 3], goal: Goal, mover: Handle, now: u64, origin: Option<[f32; 3]>) -> Job {
+        Job {
+            target,
+            goal,
+            mover,
+            started: now,
+            next_probe: now,
+            second_request: false,
+            moved_at: None,
+            checked: false,
+            z_bias: 0.0,
+            origin,
+            back: false,
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Mover {
     job: Option<Job>,
     last: Option<bool>,
-    z_bias: f32,
 }
 
 impl Mover {
@@ -127,24 +155,27 @@ impl Mover {
         if in_vehicle && !with_vehicle {
             return Err("the player sits in a vehicle".into());
         }
+        let origin = coords(game, mover).filter(|o| o.iter().all(|v| v.is_finite()));
         out.push(format!(
             "ESTATES move start: the {} from {} to {}",
             if in_vehicle { "vehicle" } else { "player" },
-            fmt3(coords(game, mover)),
+            fmt3(origin),
             fmt3(Some(target))
         ));
         self.last = None;
-        self.job = Some(Job {
-            target,
-            goal,
-            mover,
-            started: now,
-            next_probe: now,
-            second_request: false,
-            moved_at: None,
-            checked: false,
-        });
+        // without a known start there is nothing to go back to
+        self.job = Some(Job::new(target, goal, mover, now, origin));
         Ok(())
+    }
+
+    /// Stops a running move now (the mod is shutting down after an error): the focus is given
+    /// back and the move counts as failed. Nothing is moved back.
+    pub fn abort(&mut self, game: &mut dyn Game, out: &mut Vec<String>) {
+        if self.job.take().is_some() {
+            call_clear_focus(game);
+            self.last = Some(false);
+            out.push("ESTATES move stopped before its end: it counts as failed".into());
+        }
     }
 
     /// One frame of the running move (nothing when none runs).
@@ -152,6 +183,15 @@ impl Mover {
         let Some(mut j) = self.job.take() else {
             return;
         };
+        if run4::mover(game).map(|(h, _)| h) != Some(j.mover) {
+            out.push(
+                "ESTATES move stopped: the player changed on the way (death, a vehicle), nothing more is moved"
+                    .into(),
+            );
+            call_clear_focus(game);
+            self.last = Some(false);
+            return;
+        }
         let elapsed = now.saturating_sub(j.started);
         let mut args = Args::new();
         args.vec3(j.target).vec3([0.0; 3]);
@@ -168,13 +208,15 @@ impl Mover {
                 if now >= j.next_probe {
                     j.next_probe = now + PROBE_EVERY_MS;
                     if probe_ground(game, j.target).is_some() {
-                        self.set_coords(game, &j);
+                        set_coords(game, &j);
                         out.push(format!("ESTATES move: ground found after {elapsed} ms"));
                         j.moved_at = Some(now);
                     } else if elapsed > TIMEOUT_MS {
-                        out.push(format!(
-                            "ESTATES move gave up after {TIMEOUT_MS} ms: no ground at the target, nothing was moved"
-                        ));
+                        out.push(if j.back {
+                            format!("ESTATES move: the player could not be put back (no ground where the move started after {TIMEOUT_MS} ms)")
+                        } else {
+                            format!("ESTATES move gave up after {TIMEOUT_MS} ms: no ground at the target, nothing was moved")
+                        });
                         call_clear_focus(game);
                         self.last = Some(false);
                         return;
@@ -190,11 +232,11 @@ impl Mover {
                         let flat =
                             ((a[0] - j.target[0]).powi(2) + (a[1] - j.target[1]).powi(2)).sqrt();
                         if flat < 1.0 && (BIAS_MIN..BIAS_MAX).contains(&dz.abs()) {
-                            self.z_bias -= dz;
-                            self.set_coords(game, &j);
+                            j.z_bias = (j.z_bias - dz).clamp(-BIAS_MAX, BIAS_MAX);
+                            set_coords(game, &j);
                             out.push(format!(
                                 "ESTATES move: height off by {dz:.1} m, set again with a bias of {:.1} m",
-                                self.z_bias
+                                j.z_bias
                             ));
                         }
                     }
@@ -202,6 +244,19 @@ impl Mover {
                 if since >= SETTLE_END_MS {
                     let end = coords(game, j.mover);
                     let ok = end.is_some_and(|e| j.goal.reached(j.target, e));
+                    if j.back {
+                        out.push(if ok {
+                            format!("ESTATES move: put back where it started, at {}", fmt3(end))
+                        } else {
+                            format!(
+                                "ESTATES move: the player could not be put back (now at {})",
+                                fmt3(end)
+                            )
+                        });
+                        call_clear_focus(game);
+                        self.last = Some(false);
+                        return;
+                    }
                     out.push(format!(
                         "ESTATES move {}: now at {}",
                         if ok {
@@ -211,6 +266,16 @@ impl Mover {
                         },
                         fmt3(end)
                     ));
+                    if let Some(origin) = j.origin.filter(|_| !ok) {
+                        // the same wait for the ground, back to where the move started
+                        out.push(
+                            "ESTATES move: putting the player back where the move started".into(),
+                        );
+                        let mut back = Job::new(origin, Goal::Near, j.mover, now, None);
+                        back.back = true;
+                        self.job = Some(back);
+                        return;
+                    }
                     call_clear_focus(game);
                     self.last = Some(ok);
                     return;
@@ -219,20 +284,20 @@ impl Mover {
         }
         self.job = Some(j);
     }
+}
 
-    fn set_coords(&self, game: &mut dyn Game, j: &Job) {
-        let mut at = j.target;
-        at[2] += self.z_bias;
-        let mut args = Args::new();
-        args.handle(j.mover)
-            .vec3(at)
-            .bool(false)
-            .bool(false)
-            .bool(false)
-            .bool(false)
-            .f32(-1.0);
-        game.call(SET_COORDS, &args, 0);
-    }
+fn set_coords(game: &mut dyn Game, j: &Job) {
+    let mut at = j.target;
+    at[2] += j.z_bias;
+    let mut args = Args::new();
+    args.handle(j.mover)
+        .vec3(at)
+        .bool(false)
+        .bool(false)
+        .bool(false)
+        .bool(false)
+        .f32(-1.0);
+    game.call(SET_COORDS, &args, 0);
 }
 
 fn fmt3(v: Option<[f32; 3]>) -> String {
@@ -426,8 +491,14 @@ pub(crate) mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        run(&mut m, &mut g, 0, 3_000);
+        g.pos = [1.0, 2.0, 3.0];
+        let out = run(&mut m, &mut g, 0, 8_000);
         assert_eq!(m.state(), MoveState::Failed);
+        // the way back fell too: told, and nothing more is tried
+        assert!(
+            out.iter().any(|l| l.contains("could not be put back")),
+            "{out:?}"
+        );
         g.fall = false;
         let room = Goal::Inside(vec![([5.0, 15.0, 3.0], [15.0, 25.0, 8.0])]);
         m.start(
@@ -451,12 +522,102 @@ pub(crate) mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        run(&mut m, &mut g, 6_000, 9_000);
+        let out = run(&mut m, &mut g, 6_000, 12_000);
         assert_eq!(m.state(), MoveState::Failed, "moved, but not into the room");
+        // ... and put back where the move started
+        assert_eq!(g.pos, [10.0, 20.0, 5.0]);
+        assert!(out.iter().any(|l| l.contains("put back")), "{out:?}");
     }
 
     #[test]
-    fn the_height_offset_is_corrected_once_and_remembered() {
+    fn a_player_who_fell_is_put_back_where_the_move_started_and_the_move_failed() {
+        let (mut m, mut g) = (Mover::new(), FakeGame::new());
+        g.pos = [1.0, 2.0, 3.0];
+        g.fall = true;
+        let mut out = Vec::new();
+        m.start(&mut g, [10.0, 20.0, 5.0], Goal::Near, false, 0, &mut out)
+            .unwrap();
+        out.extend(run(&mut m, &mut g, 0, 1_000));
+        assert_eq!(g.pos[2], -45.0, "fell");
+        g.fall = false;
+        out.extend(run(&mut m, &mut g, 1_050, 2_400));
+        assert_eq!(m.state(), MoveState::Busy, "busy while it goes back");
+        out.extend(run(&mut m, &mut g, 2_450, 8_000));
+        assert_eq!((m.state(), g.pos), (MoveState::Failed, [1.0, 2.0, 3.0]));
+        assert!(out.iter().any(|l| l.contains("put back")), "{out:?}");
+        assert_eq!(g.calls.last().unwrap(), run4::FOCUS_CLEAR);
+    }
+
+    #[test]
+    fn an_aborted_move_clears_the_focus_and_counts_as_failed() {
+        let (mut m, mut g) = (Mover::new(), FakeGame::new());
+        g.ground_from = None;
+        let mut out = Vec::new();
+        m.abort(&mut g, &mut out);
+        assert!(g.calls.is_empty(), "no move, nothing to do");
+        assert_eq!(m.state(), MoveState::Idle);
+        m.start(&mut g, [10.0, 20.0, 5.0], Goal::Near, false, 0, &mut out)
+            .unwrap();
+        run(&mut m, &mut g, 0, 500);
+        m.abort(&mut g, &mut out);
+        assert_eq!(m.state(), MoveState::Failed);
+        assert!(!m.busy());
+        assert_eq!(g.calls.last().unwrap(), run4::FOCUS_CLEAR);
+        assert!(out.iter().any(|l| l.contains("stopped")), "{out:?}");
+    }
+
+    #[test]
+    fn a_move_stops_when_the_player_changes_on_the_way() {
+        let (mut m, mut g) = (Mover::new(), FakeGame::new());
+        g.ground_from = Some(1_000);
+        m.start(
+            &mut g,
+            [10.0, 20.0, 5.0],
+            Goal::Near,
+            false,
+            0,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        run(&mut m, &mut g, 0, 300);
+        // the player got into a vehicle (or died and came back as a new one)
+        g.seated = true;
+        let out = run(&mut m, &mut g, 350, 3_000);
+        assert_eq!((m.state(), g.pos), (MoveState::Failed, [0.0; 3]));
+        assert!(out.iter().any(|l| l.contains("changed")), "{out:?}");
+        assert_eq!(g.calls.last().unwrap(), run4::FOCUS_CLEAR);
+    }
+
+    #[test]
+    fn the_height_bias_starts_at_zero_for_every_move() {
+        let (mut m, mut g) = (Mover::new(), FakeGame::new());
+        g.lift = 0.9;
+        m.start(
+            &mut g,
+            [0.0, 0.0, 10.0],
+            Goal::Near,
+            false,
+            0,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        run(&mut m, &mut g, 0, 3_000);
+        g.lift = 0.0;
+        m.start(
+            &mut g,
+            [5.0, 0.0, 10.0],
+            Goal::Near,
+            false,
+            3_000,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        run(&mut m, &mut g, 3_000, 3_100);
+        assert_eq!(g.pos, [5.0, 0.0, 10.0], "no bias from the move before");
+    }
+
+    #[test]
+    fn the_height_offset_is_corrected_once() {
         let (mut m, mut g) = (Mover::new(), FakeGame::new());
         g.lift = 0.9;
         m.start(

@@ -84,8 +84,9 @@ impl Inner {
         self.host.drive();
     }
 
-    /// After an error: the menu is hidden and the input given back.
+    /// After an error: a running move is stopped, the menu is hidden and the input given back.
     fn release(&mut self) {
+        self.host.abort_move();
         let parts = MenuParts {
             gate: &mut self.gate,
             mem: self.gate_mem.as_mut(),
@@ -240,10 +241,8 @@ pub fn on_frame() {
     MENU_OPEN.store(ran && a.inner.driver.menu_open(), Relaxed);
     let mut lines = std::mem::take(&mut a.inner.out);
     lines.extend(out);
-    // the host's own lines; a host left broken by an error is not asked again
-    if ran {
-        lines.extend(a.inner.host.take_log());
-    }
+    // the host's own lines (taking them cannot fail, also after an error)
+    lines.extend(a.inner.host.take_log());
     log(lines);
 }
 

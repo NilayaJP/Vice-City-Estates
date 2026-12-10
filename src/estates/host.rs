@@ -86,6 +86,8 @@ pub struct GameHost {
     mover: Mover,
     fleet: Fleet,
     money: Option<InFlight>,
+    /// Interiors already told to lie outside their own box (told once each).
+    odd_boxes: std::collections::HashSet<u64>,
     log: Vec<String>,
 }
 
@@ -100,8 +102,17 @@ impl GameHost {
             mover: Mover::new(),
             fleet: Fleet::default(),
             money: None,
+            odd_boxes: Default::default(),
             log: Vec::new(),
         }
+    }
+
+    /// Stops a running move (the mod shuts down after an error): the focus is given back, the
+    /// move counts as failed.
+    pub fn abort_move(&mut self) {
+        let mut out = Vec::new();
+        self.mover.abort(self.parts.game.as_mut(), &mut out);
+        self.log.extend(out);
     }
 
     fn has(&self, names: &[&str]) -> bool {
@@ -546,6 +557,15 @@ impl Host for GameHost {
             ));
             return false;
         };
+        if !target.contains(target.pos) {
+            // its spot is not inside its own box: the record is not read right, nobody is moved
+            if self.odd_boxes.insert(key) {
+                self.log.push(format!(
+                    "ESTATES enter: interior {key:016x} has its spot outside its own box: not entered"
+                ));
+            }
+            return false;
+        }
         let boxes = pool::named(&records, key).map(|r| (r.min, r.max)).collect();
         self.start_move(target.pos, Goal::Inside(boxes), false)
     }
@@ -655,6 +675,19 @@ impl Host for GameHost {
         let Some(rec) = pool::nearest(&records, key, near).filter(|r| r.ready()) else {
             return false; // the interior is not loaded: tried again on arrival
         };
+        // the cache may be a moment old: the slot must still hold the same, loaded record
+        let fresh = self
+            .parts
+            .pool
+            .as_ref()
+            .and_then(|l| pool::read_all(self.parts.mem.as_ref(), l).ok())
+            .and_then(|all| all.into_iter().find(|r| r.slot == rec.slot));
+        if !fresh.is_some_and(|f| f.handle == rec.handle && f.name == rec.name && f.ready()) {
+            self.log.push(format!(
+                "ESTATES furnishing: interior {key:016x} changed since it was read: not switched"
+            ));
+            return false;
+        }
         let mut a = Args::new();
         a.u32(rec.handle).u32(set_key);
         let name = if active { SET_ON } else { SET_OFF };
@@ -1055,6 +1088,58 @@ mod tests {
         h.parts.mem = Box::new(world(16, &[cold]));
         h.pools.invalidate();
         assert!(!h.set_furnishing("villa", "0badc0de", true));
+    }
+
+    #[test]
+    fn an_interior_whose_spot_is_outside_its_own_box_is_refused_and_told_once() {
+        let (mut h, _, _) = full();
+        let mut odd = house(2, KEY, ROOM);
+        odd.4 = [0.0; 3];
+        odd.5 = [1.0; 3];
+        h.parts.mem = Box::new(world(16, &[odd]));
+        h.pools.invalidate();
+        h.begin(0);
+        let key = format!("{KEY:016x}");
+        assert!(!h.enter_interior(&key) && !h.enter_interior(&key));
+        assert_eq!(h.move_state(), MoveState::Idle, "nobody was moved");
+        let told = h
+            .take_log()
+            .iter()
+            .filter(|l| l.contains("outside its own box"))
+            .count();
+        assert_eq!(told, 1);
+    }
+
+    #[test]
+    fn a_stopped_move_gives_the_focus_back_and_counts_as_failed() {
+        let (mut h, _, _) = full();
+        h.begin(0);
+        assert!(h.travel_to([50.0, 50.0, 1.0]));
+        h.abort_move();
+        assert_eq!(h.move_state(), MoveState::Failed);
+        assert_eq!(game(&mut h).calls.last().unwrap(), run4::FOCUS_CLEAR);
+        h.abort_move();
+        assert!(h.take_log().iter().any(|l| l.contains("stopped")));
+    }
+
+    #[test]
+    fn furnishing_refuses_an_interior_that_was_replaced_since_the_last_read() {
+        let (mut h, _, _) = full();
+        h.begin(0);
+        assert!(
+            h.set_furnishing("villa", "0badc0de", true),
+            "fills the cache"
+        );
+        // the slot now holds another generation of the record; the cache has not seen it
+        let mut newer = house(2, KEY, ROOM);
+        newer.1 = 4;
+        h.parts.mem = Box::new(world(16, &[newer]));
+        assert!(!h.set_furnishing("villa", "0badc0de", false));
+        assert!(
+            !game(&mut h).calls.iter().any(|c| c == SET_OFF),
+            "no command was sent"
+        );
+        assert!(h.take_log().iter().any(|l| l.contains("changed")));
     }
 
     #[test]
