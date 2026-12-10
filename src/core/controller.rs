@@ -601,16 +601,16 @@ impl Controller {
     }
 
     /// The home the player holds (owned or rented) and is at: near its entrance or door spot,
-    /// inside its interior bounds, or inside its interior as the game reports it.
+    /// inside its interior bounds, or inside its interior as the game reports it. A property the
+    /// bank is selling (a pending forced sale) is no longer a home.
     pub fn home_here(&self, host: &mut dyn Host) -> Option<String> {
         let pos = host
             .player_position()
             .filter(|p| p.iter().all(|v| v.is_finite()));
-        let held = self
-            .catalog
-            .properties
-            .iter()
-            .filter(|p| self.state.owned(&p.id).is_some() || self.state.lease(&p.id).is_some());
+        let held = self.catalog.properties.iter().filter(|p| {
+            let owned = self.state.owned(&p.id).is_some() && !self.state.in_forced_sale(&p.id);
+            owned || self.state.lease(&p.id).is_some()
+        });
         for p in held {
             let near = pos.is_some_and(|at| {
                 distance(p.entrance, at) <= ENTRANCE_RADIUS
@@ -1276,6 +1276,23 @@ pub mod tests {
         assert_eq!((&c.state, (h.date, h.minutes)), (&state, clock));
         assert!(h.rests.is_empty(), "no effect without time passing");
         assert!(h.notes.last().unwrap().contains("did not let time pass"));
+    }
+
+    #[test]
+    fn a_home_in_a_pending_forced_sale_is_no_place_to_rest() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        at_door(&c, &mut h, "loft_01");
+        c.state.owned[0].arrears = economy::GRACE_MONTHS + 1;
+        assert!(c.state.in_forced_sale("loft_01"));
+        let clock = (h.date, h.minutes);
+        assert_eq!(c.home_here(&mut h), None);
+        assert_eq!(
+            c.rest(&mut h, RestTarget::Hours(1)),
+            Err(RestRefusal::NotAtHome)
+        );
+        assert_eq!((h.date, h.minutes), clock);
+        assert!(h.rests.is_empty());
     }
 
     #[test]
