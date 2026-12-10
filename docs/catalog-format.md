@@ -31,6 +31,7 @@ One block per property, from `property ID` to `end`. One key per line, then its 
 | `access` | `door`, `teleport` | no (`door`) | `door`: the player walks in through a real door and the mod finds the interior by its bounds. `teleport`: no usable door; the game side moves the player in and back out to the door spot |
 | `door` | x y z | for `teleport` | a safe outdoor spot in front of the house; eviction puts the player here (else at the entrance) |
 | `bounds` | min x y z, max x y z | no | the box the interior fills, so the mod can tell which house the player is in |
+| `rest` | 0 to 3 | no (from the price) | how well the player rests there (see below) |
 | `note` | text | no | your own remark; the mod ignores it |
 | `end` | | yes | ends the block |
 
@@ -54,6 +55,10 @@ Everything else shows "Not available" in the menu with the reason: not checked y
 - parking zones of two different properties that overlap (a car would count for both; zones of one property may overlap),
 - interior `bounds` of two properties that overlap (boxes that only touch are fine).
 
+## Rest level
+
+Resting in your own or rented house gives a recovery level from 0 to 3. Without a `rest` key it follows the base price: below $500,000 gives 1, below $3,000,000 gives 2, from $3,000,000 gives 3. `rest 0` turns it off for that house.
+
 ## Sample
 
 ```text
@@ -74,6 +79,7 @@ zone garage 95.0 205.0 5.0 4.0 1
 usable yes
 access door
 bounds 90.0 190.0 4.0 110.0 215.0 14.0
+rest 2
 note visited once, kitchen is dark
 end
 

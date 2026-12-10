@@ -21,6 +21,7 @@
 //! access door               # door (default): walk in; teleport: the host moves the player
 //! door 101.0 201.0 5.0      # a safe outdoor spot in front of the house (needed for teleport)
 //! bounds 90 190 0 110 215 12   # min x y z, max x y z of the interior
+//! rest 2                    # 0 to 3: how well the player rests there (default: by price)
 //! note free text, ignored by the mod
 //! end
 //! ```
@@ -95,7 +96,14 @@ pub struct Property {
     pub bounds: Option<Bounds>,
     /// The owner's own remark; the rules ignore it.
     pub note: Option<String>,
+    /// Overrides the rest level that follows from the price (0 to 3).
+    pub rest: Option<u8>,
 }
+
+/// Below this base price a house rests at level 1.
+pub const REST_CHEAP_BELOW: i64 = 500_000;
+/// Below this base price (and not cheap) a house rests at level 2; from here on level 3.
+pub const REST_MID_BELOW: i64 = 3_000_000;
 
 impl Property {
     pub fn has(&self, feature: &str) -> bool {
@@ -122,6 +130,15 @@ impl Property {
     /// Only these properties can be viewed, bought and rented.
     pub fn offered(&self) -> bool {
         self.availability().is_ok()
+    }
+
+    /// How well the player rests here, 0 (not at all) to 3: the `rest` key, else by price tier.
+    pub fn rest_level(&self) -> u8 {
+        self.rest.unwrap_or(match self.base_price {
+            p if p < REST_CHEAP_BELOW => 1,
+            p if p < REST_MID_BELOW => 2,
+            _ => 3,
+        })
     }
 
     /// Where a player who is put outside goes: the door spot if there is one, else the entrance.
@@ -475,6 +492,7 @@ struct Draft {
     door: Option<[f32; 3]>,
     bounds: Option<Bounds>,
     note: Option<String>,
+    rest: Option<u8>,
     broken: bool,
 }
 
@@ -599,6 +617,15 @@ impl Draft {
             "door" => self.door = Some(numbers(value, "door needs x y z")?),
             "bounds" => self.bounds = Some(parse_bounds(value)?),
             "note" => self.note = Some(value.to_string()).filter(|v| !v.is_empty()),
+            "rest" => {
+                self.rest = Some(
+                    value
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|v| *v <= 3)
+                        .ok_or("rest is 0 to 3")?,
+                )
+            }
             other => return Err(format!("unknown key {other}")),
         }
         Ok(())
@@ -630,6 +657,7 @@ impl Draft {
             door: self.door,
             bounds: self.bounds,
             note: self.note,
+            rest: self.rest,
             id,
         })
     }
@@ -929,6 +957,33 @@ stray 5
             why("interior r\nusable yes\naccess teleport\ndoor 0 0 0\n"),
             Ok(())
         );
+    }
+
+    #[test]
+    fn the_rest_level_follows_the_price_unless_set() {
+        let (c, _) = parse(SAMPLE);
+        let level = |id: &str| c.get(id).unwrap().rest_level();
+        assert_eq!(
+            [level("loft_01"), level("bungalow_03"), level("villa_07")],
+            [1, 2, 3]
+        );
+        let at = |price: i64, extra: &str| {
+            parse(&format!(
+                "property p\ntype villa\ndistrict d\nprice {price}\nentrance 1 2 3\n{extra}end\n"
+            ))
+            .0
+            .get("p")
+            .map(Property::rest_level)
+        };
+        assert_eq!(at(REST_CHEAP_BELOW - 1, ""), Some(1));
+        assert_eq!(at(REST_CHEAP_BELOW, ""), Some(2));
+        assert_eq!(at(REST_MID_BELOW - 1, ""), Some(2));
+        assert_eq!(at(REST_MID_BELOW, ""), Some(3));
+        assert_eq!(at(9_000_000, "rest 0\n"), Some(0), "the key wins");
+        assert_eq!(at(10, "rest 3\n"), Some(3));
+        for bad in ["rest 4", "rest -1", "rest", "rest high"] {
+            assert_eq!(at(10, &format!("{bad}\n")), None, "{bad}");
+        }
     }
 
     #[test]
