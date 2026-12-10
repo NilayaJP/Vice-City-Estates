@@ -326,7 +326,9 @@ impl Catalog {
     }
 
     /// The property whose interior bounds contain `pos` (the first one in the file if bounds
-    /// overlap, which `validate` reports). None for a position with NaN in it.
+    /// overlap, which `validate` reports). None for a position with NaN in it. Any property
+    /// with bounds counts, offered or not, held or not: callers must filter by
+    /// [`Property::offered`] or by what the player owns or rents.
     pub fn property_at(&self, pos: [f32; 3]) -> Option<&str> {
         self.properties
             .iter()
@@ -936,7 +938,7 @@ stray 5
 
     #[test]
     fn the_visit_keys_are_read() {
-        let p = one("interior 0a1b2c\nusable yes\naccess teleport\ndoor 4 5.5 -6\nbounds -1 -2 -3 1 2 3\nnote dusty # a comment\n")
+        let p = one("interior made_up_room\nusable yes\naccess teleport\ndoor 4 5.5 -6\nbounds -1 -2 -3 1 2 3\nnote dusty # a comment\n")
             .unwrap();
         assert_eq!(
             (p.usable, p.access, p.door),

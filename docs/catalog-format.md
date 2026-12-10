@@ -74,7 +74,7 @@ garage 2
 storage 20
 features alarm_basic
 entrance 100.0 200.0 5.0
-interior 0a1b2c3d          # the interior's name key
+interior made_up_loft_room # the interior's name key
 zone outdoor 105.0 210.0 5.0 8.0 2
 zone garage 95.0 205.0 5.0 4.0 1
 usable yes
@@ -90,7 +90,7 @@ type villa
 district cliffs
 price 3600000
 entrance -500.0 300.0 40.0
-interior 4e5f6a7b
+interior made_up_cliff_room
 usable yes
 access teleport            # no usable door
 door -498.0 305.0 40.0     # safe spot outside
