@@ -23,6 +23,7 @@
 //! door 101.0 201.0 5.0      # a safe outdoor spot in front of the house (needed for teleport)
 //! bounds 90 190 0 110 215 12   # min x y z, max x y z of the interior
 //! rest 2                    # 0 to 3: how well the player rests there (default: by price)
+//! furnish set_a 25000       # a furnishing set the game can switch: NAME COST (at most 8)
 //! note free text, ignored by the mod
 //! end
 //! ```
@@ -102,6 +103,30 @@ pub struct Property {
     pub note: Option<String>,
     /// Overrides the rest level that follows from the price (0 to 3).
     pub rest: Option<u8>,
+    /// Furnishing sets the player can buy and switch, at most [`MAX_FURNISH_SETS`].
+    pub furnish: Vec<FurnishSet>,
+}
+
+/// A furnishing set: an opaque name of interior entity sets the game side switches, and its price.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FurnishSet {
+    pub name: String,
+    pub cost: i64,
+}
+
+/// The most furnishing sets one property may name.
+pub const MAX_FURNISH_SETS: usize = 8;
+/// The highest price of one furnishing set.
+pub const MAX_FURNISH_COST: i64 = 100_000_000;
+/// The longest furnishing set name.
+pub const MAX_SET_NAME: usize = 48;
+
+/// A furnishing set name: 1 to [`MAX_SET_NAME`] letters, digits, `_`, `-` and `.`.
+pub fn valid_set_name(name: &str) -> bool {
+    (1..=MAX_SET_NAME).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 /// Below this base price a house rests at level 1.
@@ -527,6 +552,7 @@ struct Draft {
     bounds: Option<Bounds>,
     note: Option<String>,
     rest: Option<u8>,
+    furnish: Vec<FurnishSet>,
     broken: bool,
 }
 
@@ -603,6 +629,36 @@ fn parse_zone(value: &str) -> Result<ParkingZone, String> {
         centre: numbers(&format!("{x} {y} {z}"), USAGE)?,
         radius,
         capacity,
+    })
+}
+
+/// `NAME COST`: a valid set name not used yet in the block, a whole price from 0 to
+/// [`MAX_FURNISH_COST`], at most [`MAX_FURNISH_SETS`] sets.
+fn parse_furnish(value: &str, have: &[FurnishSet]) -> Result<FurnishSet, String> {
+    const USAGE: &str = "furnish needs a set name and a cost";
+    let w: Vec<&str> = value.split_whitespace().collect();
+    let [name, cost] = w.as_slice() else {
+        return Err(USAGE.into());
+    };
+    if !valid_set_name(name) {
+        return Err(format!(
+            "furnish set name is 1 to {MAX_SET_NAME} letters, digits, _ - or ."
+        ));
+    }
+    let cost = cost
+        .parse::<i64>()
+        .ok()
+        .filter(|c| (0..=MAX_FURNISH_COST).contains(c))
+        .ok_or_else(|| format!("furnish cost is 0 to {MAX_FURNISH_COST}"))?;
+    if have.iter().any(|f| f.name == *name) {
+        return Err(format!("furnish set {name} is listed twice"));
+    }
+    if have.len() >= MAX_FURNISH_SETS {
+        return Err(format!("at most {MAX_FURNISH_SETS} furnish sets"));
+    }
+    Ok(FurnishSet {
+        name: (*name).to_string(),
+        cost,
     })
 }
 
@@ -689,6 +745,7 @@ impl Draft {
                         .ok_or("rest is 0 to 3")?,
                 )
             }
+            "furnish" => self.furnish.push(parse_furnish(value, &self.furnish)?),
             other => return Err(format!("unknown key {other}")),
         }
         Ok(())
@@ -726,6 +783,7 @@ impl Draft {
             bounds: self.bounds,
             note: self.note,
             rest: self.rest,
+            furnish: self.furnish,
             id,
         })
     }
@@ -775,6 +833,8 @@ features pool alarm_pro garden
 entrance -300.0 410.0 55.0
 interior sample_villa_room
 usable yes
+furnish set_modern 25000
+furnish set_classic 40000
 bounds -320.0 400.0 50.0 -280.0 440.0 70.0
 note a made-up sample
 zone outdoor -290.0 420.0 55.0 15.0 6
@@ -1262,6 +1322,61 @@ stray 5
             assert_eq!(c.property_at([bad, 5.0, 5.0]), None);
         }
         assert_eq!(Catalog::default().property_at([0.0; 3]), None);
+    }
+
+    #[test]
+    fn furnishing_sets_are_read_and_bad_ones_drop_the_block() {
+        let (c, notes) = parse(SAMPLE);
+        assert!(notes.is_empty(), "{notes:?}");
+        let v = c.get("villa_07").unwrap();
+        assert_eq!(
+            v.furnish,
+            vec![
+                FurnishSet {
+                    name: "set_modern".into(),
+                    cost: 25_000
+                },
+                FurnishSet {
+                    name: "set_classic".into(),
+                    cost: 40_000
+                }
+            ]
+        );
+        assert!(c.get("loft_01").unwrap().furnish.is_empty());
+        let block = |lines: &str| {
+            format!("property p1\ntype villa\ndistrict d\nprice 1000\nentrance 1 2 3\n{lines}end\n")
+        };
+        let long = "a".repeat(MAX_SET_NAME);
+        let ok = block(&format!(
+            "furnish {long} 0\nfurnish a.b-c_9 {MAX_FURNISH_COST}\n"
+        ));
+        let (c, notes) = parse(&ok);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(c.get("p1").unwrap().furnish.len(), 2);
+        let eight: String = (0..MAX_FURNISH_SETS)
+            .map(|i| format!("furnish s{i} 1\n"))
+            .collect();
+        assert_eq!(parse(&block(&eight)).0.properties.len(), 1, "eight fit");
+        for bad in [
+            "furnish\n".to_string(),
+            "furnish only_name\n".to_string(),
+            "furnish a 1 2\n".to_string(),
+            format!("furnish {}a 1\n", long),
+            "furnish a/b 1\n".to_string(),
+            "furnish a 1.5\n".to_string(),
+            "furnish a -1\n".to_string(),
+            "furnish a nan\n".to_string(),
+            format!("furnish a {}\n", MAX_FURNISH_COST + 1),
+            "furnish a 99999999999999999999\n".to_string(),
+            "furnish a 1\nfurnish a 2\n".to_string(),
+            format!("{eight}furnish one_more 1\n"),
+        ] {
+            let text = block(&bad);
+            let (c, notes) = parse(&text);
+            assert!(c.properties.is_empty() && !notes.is_empty(), "{bad}");
+            assert!(!validate(&text).is_empty(), "the checker reports {bad}");
+        }
+        assert!(valid_set_name("x") && !valid_set_name("") && !valid_set_name("a b"));
     }
 
     #[test]

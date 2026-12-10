@@ -21,6 +21,7 @@ use super::state::{
 use super::storage::{self, StorageRefusal};
 use super::text::Msg;
 use super::travel::{self, TravelRefusal};
+use super::upgrades::{Kind as UpgradeKind, UpgradeRefusal};
 
 /// What the game side offers.
 pub trait Host {
@@ -84,6 +85,9 @@ pub trait Host {
     fn in_any_interior(&self) -> bool {
         false
     }
+    /// Switches a furnishing set (an opaque name from the catalog's `furnish` lines) of the
+    /// property's interior on or off; `false` if the game did not do it.
+    fn set_furnishing(&mut self, property: &str, set: &str, active: bool) -> bool;
 }
 
 /// How close the player must be to a property's entrance to use it.
@@ -105,6 +109,10 @@ pub struct Controller {
     restore_warned: bool,
     /// Lost homes whose goods custody could not take; told once each.
     custody_full_warned: Vec<String>,
+    /// The home the player was at on the last tick (its furnishing is set up on arrival).
+    furnish_here: Option<String>,
+    /// Homes whose furnishing the game could not set up; told once each.
+    furnish_warned: Vec<String>,
 }
 
 impl Controller {
@@ -157,6 +165,8 @@ impl Controller {
             payout_pending: Vec::new(),
             restore_warned: false,
             custody_full_warned: Vec::new(),
+            furnish_here: None,
+            furnish_warned: Vec::new(),
         }
     }
 
@@ -391,6 +401,17 @@ impl Controller {
     /// If the game cannot move the player now, the viewing stays and a later call tries again
     /// (the player is told once). Returns true when the viewing was resolved.
     pub fn restore_after_load(&mut self, host: &mut dyn Host) -> bool {
+        // the game forgets switched interior sets with a load: set every home's up again
+        self.furnish_here = None;
+        let homes: Vec<String> = self
+            .state
+            .improvements
+            .iter()
+            .map(|i| i.id.clone())
+            .collect();
+        for id in homes {
+            self.reapply_furnishing(host, &id);
+        }
         let Some(v) = self.state.viewing.clone() else {
             return false;
         };
@@ -588,6 +609,180 @@ impl Controller {
         let available = host.available_money();
         let work = self.state.prepare_renovation(&self.catalog, id, available);
         self.do_work(host, work)
+    }
+
+    /// The player stands at this home (the same test as [`Controller::home_here`]).
+    fn at_home(&self, host: &mut dyn Host, id: &str) -> bool {
+        let pos = host
+            .player_position()
+            .filter(|p| p.iter().all(|v| v.is_finite()));
+        self.is_home(id)
+            && self
+                .catalog
+                .get(id)
+                .is_some_and(|p| at_property(host, p, pos))
+    }
+
+    /// Upgrades and furnishing are possible: switched on, no viewing, a held home the player is at.
+    fn check_upgrade_home(&self, host: &mut dyn Host, id: &str) -> Result<(), UpgradeRefusal> {
+        if self.frozen || !self.options.upgrades_enabled {
+            return Err(UpgradeRefusal::Off);
+        }
+        if self.state.viewing.is_some() {
+            return Err(UpgradeRefusal::Viewing);
+        }
+        if !self.is_home(id) {
+            return Err(UpgradeRefusal::NotHeld);
+        }
+        if !self.at_home(host, id) {
+            return Err(UpgradeRefusal::NotAtHome);
+        }
+        Ok(())
+    }
+
+    fn upgrade_refused<T>(
+        &mut self,
+        host: &mut dyn Host,
+        r: UpgradeRefusal,
+    ) -> Result<T, UpgradeRefusal> {
+        self.say(host, Msg::UpgradeRefused(r.clone()));
+        Err(r)
+    }
+
+    /// Fits the next level of an upgrade at the home the player is at. The game charges first;
+    /// only then the level is recorded. Never refunded. Returns the level reached.
+    pub fn upgrade_level(
+        &mut self,
+        host: &mut dyn Host,
+        id: &str,
+        kind: UpgradeKind,
+    ) -> Result<u8, UpgradeRefusal> {
+        let checked = self.check_upgrade_home(host, id).and_then(|()| {
+            let available = host.available_money();
+            self.state
+                .prepare_level(&self.catalog, &self.options, id, kind, available)
+        });
+        let plan = match checked {
+            Ok(p) => p,
+            Err(r) => return self.upgrade_refused(host, r),
+        };
+        if !host.charge(plan.cost) {
+            return self.upgrade_refused(host, UpgradeRefusal::ChargeFailed);
+        }
+        self.state.commit_level(&plan);
+        let name = self.name(id);
+        self.say(
+            host,
+            Msg::LevelFitted {
+                name,
+                kind,
+                level: plan.level,
+            },
+        );
+        self.after_money_change(host);
+        Ok(plan.level)
+    }
+
+    /// Buys a furnishing set of the home the player is at (the game charges first), then asks
+    /// the game to set it up. A set the game cannot set up now stays bought and switched off.
+    pub fn buy_furnishing(
+        &mut self,
+        host: &mut dyn Host,
+        id: &str,
+        set: &str,
+    ) -> Result<(), UpgradeRefusal> {
+        let checked = self.check_upgrade_home(host, id).and_then(|()| {
+            let available = host.available_money();
+            self.state.prepare_set(&self.catalog, id, set, available)
+        });
+        let cost = match checked {
+            Ok(c) => c,
+            Err(r) => return self.upgrade_refused(host, r),
+        };
+        if cost > 0 && !host.charge(cost) {
+            return self.upgrade_refused(host, UpgradeRefusal::ChargeFailed);
+        }
+        self.state.commit_set(id, set);
+        let on = host.set_furnishing(id, set, true);
+        if on {
+            self.state.record_set_active(id, set, true);
+        }
+        let (name, set_name) = (self.name(id), set.to_string());
+        self.say(
+            host,
+            if on {
+                Msg::SetBought {
+                    name,
+                    set: set_name,
+                }
+            } else {
+                Msg::SetBoughtInactive {
+                    name,
+                    set: set_name,
+                }
+            },
+        );
+        if cost > 0 {
+            self.after_money_change(host);
+        } else {
+            self.save_state();
+        }
+        Ok(())
+    }
+
+    /// Switches a bought furnishing set of the home the player is at on or off. If the game does
+    /// not do it, nothing changes.
+    pub fn switch_furnishing(
+        &mut self,
+        host: &mut dyn Host,
+        id: &str,
+        set: &str,
+        active: bool,
+    ) -> Result<(), UpgradeRefusal> {
+        let checked = self.check_upgrade_home(host, id).and_then(|()| {
+            let p = self.catalog.get(id).ok_or(UpgradeRefusal::NotHeld)?;
+            let none = super::upgrades::Improvements::default();
+            let imp = self.state.improvements(id).unwrap_or(&none);
+            super::upgrades::check_switch_set(p, imp, set)
+        });
+        if let Err(r) = checked {
+            return self.upgrade_refused(host, r);
+        }
+        if !host.set_furnishing(id, set, active) {
+            return self.upgrade_refused(host, UpgradeRefusal::GameRefused);
+        }
+        self.state.record_set_active(id, set, active);
+        let set = set.to_string();
+        self.say(host, Msg::SetSwitched { set, active });
+        self.save_state();
+        Ok(())
+    }
+
+    /// Sets up the switched-on furnishing of a held home again (after a load or on arrival). A
+    /// set the game refuses stays switched on in the mod's state; the player is told once.
+    fn reapply_furnishing(&mut self, host: &mut dyn Host, id: &str) {
+        if !self.state.holds(id) {
+            return;
+        }
+        let active = self
+            .state
+            .improvements(id)
+            .map(|i| i.active.clone())
+            .unwrap_or_default();
+        if active.is_empty() {
+            return;
+        }
+        let mut all = true;
+        for set in &active {
+            all &= host.set_furnishing(id, set, true);
+        }
+        if all {
+            self.furnish_warned.retain(|x| x != id);
+        } else if !self.furnish_warned.iter().any(|x| x == id) {
+            self.furnish_warned.push(id.to_string());
+            let name = self.name(id);
+            self.say(host, Msg::FurnishingNotSetUp { name });
+        }
     }
 
     /// Sleep at one of the player's own properties until `target` (hour, minute): skips the time,
@@ -795,7 +990,7 @@ impl Controller {
         let now = host.clock().ok_or(RestRefusal::GameRefused)?;
         let hours = rest::hours(&self.options, now, target)?;
         let level = if self.options.rest_effect_enabled {
-            self.catalog.get(&id).map_or(0, |p| p.rest_level())
+            self.state.rest_level(&self.catalog, &id)
         } else {
             0
         };
@@ -869,6 +1064,15 @@ impl Controller {
     /// Moves the stashes of homes the player no longer holds into custody and says so. Returns
     /// true if anything moved.
     fn sweep_to_custody(&mut self, host: &mut dyn Host) -> bool {
+        // upgrades and furnishing stay with the house; its sets are switched off (best effort)
+        let gone = self.state.sweep_improvements();
+        let dropped = !gone.is_empty();
+        for imp in gone {
+            for set in &imp.active {
+                let _ = host.set_furnishing(&imp.id, set, false);
+            }
+            self.furnish_warned.retain(|x| *x != imp.id);
+        }
         let (moved, refused) = self.state.sweep_to_custody();
         for id in &moved {
             let name = self.name(id);
@@ -881,7 +1085,7 @@ impl Controller {
                 self.custody_full_warned.push(id);
             }
         }
-        !moved.is_empty()
+        dropped || !moved.is_empty()
     }
 
     /// The home whose stash the player may use now.
@@ -1083,6 +1287,13 @@ impl Controller {
             return;
         }
         self.retry_refund(host);
+        let here = self.home_here(host);
+        if here != self.furnish_here {
+            if let Some(id) = &here {
+                self.reapply_furnishing(host, id);
+            }
+            self.furnish_here = here;
+        }
         let Some(today) = host.today() else { return };
         let mut changed = false;
         // forced sales prepared earlier whose payout did not go through yet
@@ -1256,6 +1467,9 @@ pub mod tests {
         /// `clock` reports nothing (the game cannot tell the time).
         pub no_clock: bool,
         pub any_interior: bool,
+        pub refuse_furnish: bool,
+        /// Every furnishing switch the mod asked for: (property, set, active, done).
+        pub furnishing: Vec<(String, String, bool, bool)>,
     }
 
     impl FakeHost {
@@ -1291,6 +1505,8 @@ pub mod tests {
                 vehicle: false,
                 no_clock: false,
                 any_interior: false,
+                refuse_furnish: false,
+                furnishing: Vec::new(),
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
                 minutes: 22 * 60,
@@ -1473,6 +1689,12 @@ pub mod tests {
         }
         fn in_any_interior(&self) -> bool {
             self.any_interior
+        }
+        fn set_furnishing(&mut self, property: &str, set: &str, active: bool) -> bool {
+            let done = !self.refuse_furnish;
+            self.furnishing
+                .push((property.to_string(), set.to_string(), active, done));
+            done
         }
     }
 
@@ -2487,7 +2709,10 @@ pub mod tests {
         assert!(h.notes[0].contains("damaged"), "{:?}", h.notes);
         assert!(broken.state.owned.is_empty());
         // a newer file freezes the mod and is never overwritten
-        let newer = persist::to_text(&again.state).replace("vce-state 4", "vce-state 9");
+        let newer = persist::to_text(&again.state).replace(
+            &format!("vce-state {}", crate::core::persist::VERSION),
+            "vce-state 9",
+        );
         std::fs::write(&path, &newer).unwrap();
         let mut frozen = controller(Some(path.clone()));
         assert!(frozen.is_frozen());

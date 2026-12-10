@@ -16,6 +16,8 @@
 //! fast_travel_enabled = on # travel between your homes from the menu
 //! fast_travel_cost = 0     # dollars per trip, 0 to 10000
 //! fast_travel_cooldown_minutes = 0   # game minutes between two trips, 0 to 1440
+//! upgrades_enabled = on    # upgrades and furnishing at your homes
+//! upgrade_cost_percent = 100   # upgrade prices, 10 to 300 percent
 //! language = en            # en or de
 //! ```
 
@@ -110,6 +112,10 @@ pub struct Options {
     pub fast_travel_cost: i64,
     /// Game minutes between two trips, 0 to [`MAX_TRAVEL_COOLDOWN`].
     pub fast_travel_cooldown_minutes: u32,
+    /// Upgrade levels and furnishing sets at a home (see `upgrades`).
+    pub upgrades_enabled: bool,
+    /// Upgrade prices in per cent, within [`super::upgrades::COST_PERCENT_RANGE`].
+    pub upgrade_cost_percent: u32,
 }
 
 /// The highest fare the options may set.
@@ -139,6 +145,8 @@ impl Default for Options {
             fast_travel_enabled: true,
             fast_travel_cost: 0,
             fast_travel_cooldown_minutes: 0,
+            upgrades_enabled: true,
+            upgrade_cost_percent: 100,
         }
     }
 }
@@ -214,6 +222,16 @@ pub fn parse(text: &str) -> (Options, Vec<String>) {
             },
             "fast_travel_cooldown_minutes" => match value.parse::<u32>() {
                 Ok(v) if v <= MAX_TRAVEL_COOLDOWN => o.fast_travel_cooldown_minutes = v,
+                _ => bad(&mut notes),
+            },
+            "upgrades_enabled" => match switch(value) {
+                Some(v) => o.upgrades_enabled = v,
+                None => bad(&mut notes),
+            },
+            "upgrade_cost_percent" => match value.parse::<u32>() {
+                Ok(v) if super::upgrades::COST_PERCENT_RANGE.contains(&v) => {
+                    o.upgrade_cost_percent = v
+                }
                 _ => bad(&mut notes),
             },
             // `max_skip_hours` is the first name of this option, still read
@@ -355,6 +373,26 @@ mod tests {
         );
         assert_eq!(o, Options::default());
         assert_eq!(notes.len(), 6, "{notes:?}");
+    }
+
+    #[test]
+    fn upgrade_options_have_defaults_and_limits() {
+        let d = Options::default();
+        assert!(d.upgrades_enabled);
+        assert_eq!(d.upgrade_cost_percent, 100);
+        let (o, notes) = parse("upgrades_enabled = off\nupgrade_cost_percent = 10\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!o.upgrades_enabled);
+        assert_eq!(o.upgrade_cost_percent, 10);
+        assert_eq!(
+            parse("upgrade_cost_percent = 300\n").0.upgrade_cost_percent,
+            300
+        );
+        let (o, notes) = parse(
+            "upgrade_cost_percent = 9\nupgrade_cost_percent = 301\nupgrade_cost_percent = -1\nupgrade_cost_percent = x\nupgrades_enabled = soon\n",
+        );
+        assert_eq!(o, Options::default());
+        assert_eq!(notes.len(), 5, "{notes:?}");
     }
 
     #[test]

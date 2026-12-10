@@ -34,6 +34,7 @@ One block per property, from `property ID` to `end`. One key per line, then its 
 | `door` | x y z | for `teleport` | a safe outdoor spot in front of the house; eviction puts the player here (else at the entrance) |
 | `bounds` | min x y z, max x y z | no | the box the interior fills, so the mod can tell which house the player is in |
 | `rest` | 0 to 3 | no (from the price) | how well the player rests there (see below) |
+| `furnish` | set name, cost | no, at most 8 | a furnishing set the player can buy and switch on and off: the name (1 to 48 letters, digits, `_`, `-`, `.`) is the set of interior props the game side switches, the cost is whole dollars, 0 to 100,000,000. A name listed twice in one block is an error |
 | `note` | text | no | your own remark; the mod ignores it |
 | `end` | | yes | ends the block |
 
@@ -64,7 +65,11 @@ Resting in your own or rented house gives a recovery level from 0 to 3. Without 
 
 ## Storage and safe
 
-Every home you own or rent has a stash for items and a safe for cash. Without `storage` and `safe` keys they follow the same price tiers: below $500,000 gives 4 slots and $10,000, below $3,000,000 gives 12 slots and $100,000, from $3,000,000 gives 30 slots and $1,000,000. A slot holds one kind of item, at most 999 of it. The `storage_extension` upgrade adds 40 slots to an owned home (200 at most), but not to a home with `storage 0`.
+Every home you own or rent has a stash for items and a safe for cash. Without `storage` and `safe` keys they follow the same price tiers: below $500,000 gives 4 slots and $10,000, below $3,000,000 gives 12 slots and $100,000, from $3,000,000 gives 30 slots and $1,000,000. A slot holds one kind of item, at most 999 of it. The `storage_extension` upgrade of older saves adds 40 slots to an owned home, and the Storage upgrade adds 4, 8 or 16 at its three levels (200 at most together), but neither adds any to a home with `storage 0`.
+
+## Furnishing
+
+Each `furnish` line names a set of props the game side can switch on and off in the interior, and its price. The player buys a set at the home (owned or rented) and switches it on or off from the Furnishing page; switched-on sets are set up again after loading and when the player arrives. Sets bought for a rented home are lost with the lease, and none are refunded.
 
 ## Sample
 
@@ -88,6 +93,8 @@ usable yes
 access door
 bounds 90.0 190.0 4.0 110.0 215.0 14.0
 rest 2
+furnish loft_modern 15000
+furnish loft_plain 0
 note visited once, kitchen is dark
 end
 

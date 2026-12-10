@@ -1,14 +1,15 @@
 //! The menu as data: pages of selectable lines, driven by four keys (up, down, select, back).
 //! Whatever draws it (an overlay, the game's own UI) only has to show a [`Screen`] and pass keys.
 
-use super::catalog::{self, Unavailable, ZoneKind};
+use super::catalog::{Unavailable, ZoneKind};
 use super::controller::{Controller, Host};
 use super::economy;
 use super::parking;
 use super::rest::{self, RestTarget};
 use super::state::Payment;
 use super::storage::{self, Capacity, Goods};
-use super::text::Lang;
+use super::text::{self, Lang};
+use super::upgrades::{self, Kind as UpgradeKind, UpgradeRefusal};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -25,7 +26,10 @@ pub enum Page {
     Listing(String),
     Owned,
     OwnedDetail(String),
+    /// The upgrade levels of a held home: level, next cost, effect.
     Upgrades(String),
+    /// The furnishing sets of a held home: price, or switched on or off.
+    Furnishing(String),
     Statement,
     /// Inside a property during a viewing: buy, rent or leave.
     Viewing(String),
@@ -52,7 +56,9 @@ enum Next {
     BuyFinanced(String),
     Sell(String),
     Renovate(String),
-    Upgrade(String, &'static str),
+    Level(String, UpgradeKind),
+    BuySet(String, String),
+    SwitchSet(String, String, bool),
     Tenant(String),
     EndTenancy(String),
     Sleep,
@@ -111,7 +117,14 @@ fn parking_lines(c: &Controller, host: &mut dyn Host, id: &str, l: Lang) -> Vec<
         return Vec::new();
     };
     let vehicles = host.tracked_vehicles();
-    parking::count(p, &vehicles)
+    let mut counts = parking::count(p, &vehicles);
+    // the parking upgrade adds places to the first outdoor zone
+    if let Some(z) = counts.iter_mut().find(|z| z.kind == ZoneKind::Outdoor) {
+        z.capacity = z
+            .capacity
+            .saturating_add(c.state.parking_bonus(&c.catalog, id));
+    }
+    counts
         .iter()
         .map(|z| {
             let (en, de) = match z.kind {
@@ -219,8 +232,134 @@ fn withdraw_lines(items: &mut Vec<(String, Next)>, goods: &Goods, l: Lang) {
     }
 }
 
+/// The Upgrades and Furnishing lines of a held home's detail page (with upgrades switched on).
+fn home_lines(items: &mut Vec<(String, Next)>, c: &Controller, id: &str, l: Lang) {
+    if !c.options.upgrades_enabled {
+        return;
+    }
+    items.push((
+        tr(l, "Upgrades", "Ausbauten"),
+        Next::Go(Page::Upgrades(id.to_string())),
+    ));
+    if c.property(id).is_some_and(|p| !p.furnish.is_empty()) {
+        items.push((
+            tr(l, "Furnishing", "Einrichtung"),
+            Next::Go(Page::Furnishing(id.to_string())),
+        ));
+    }
+}
+
+/// What the next level of an upgrade does.
+fn effect_text(l: Lang, kind: UpgradeKind, next: u8, renter: bool) -> String {
+    let n = usize::from(next);
+    match kind {
+        UpgradeKind::Alarm => tr(l, "fewer burglaries", "weniger Einbrüche"),
+        UpgradeKind::Security => tr(l, "less burglary damage", "weniger Einbruchschaden"),
+        UpgradeKind::Comfort if renter => {
+            tr(l, "no effect while renting", "ohne Wirkung zur Miete")
+        }
+        UpgradeKind::Comfort if next >= 3 => tr(
+            l,
+            "better rest, higher value",
+            "bessere Erholung, höherer Wert",
+        ),
+        UpgradeKind::Comfort => tr(l, "higher value", "höherer Wert"),
+        UpgradeKind::Storage => {
+            let s = upgrades::STORAGE_SLOTS[n.min(3)];
+            tr(
+                l,
+                &format!("{s} more stash slots"),
+                &format!("{s} Lagerplätze mehr"),
+            )
+        }
+        UpgradeKind::Parking => {
+            let s = upgrades::PARKING_PLACES[n.min(2)];
+            tr(
+                l,
+                &format!("{s} more outdoor places"),
+                &format!("{s} Stellplätze mehr"),
+            )
+        }
+    }
+}
+
+/// One line per upgrade kind: the level, then the next level's price and effect, or why there is
+/// none.
+fn upgrade_lines(items: &mut Vec<(String, Next)>, c: &Controller, id: &str, l: Lang) {
+    let renter = c.state.owned(id).is_none();
+    for kind in UpgradeKind::ALL {
+        let (level, max) = (c.state.level(id, kind), kind.max_level());
+        let label = text::kind_label(l, kind);
+        let head = format!("{label} {level}/{max}");
+        let plan = c
+            .state
+            .prepare_level(&c.catalog, &c.options, id, kind, i64::MAX);
+        let line = match plan {
+            Ok(p) => (
+                format!(
+                    "{head} - {}: {}",
+                    dollars(p.cost),
+                    effect_text(l, kind, p.level, renter)
+                ),
+                Next::Level(id.to_string(), kind),
+            ),
+            Err(r) => {
+                let (en, de) = match r {
+                    UpgradeRefusal::MaxLevel => ("highest level", "höchste Stufe"),
+                    UpgradeRefusal::RentersLimit => ("owners only", "nur für Eigentümer"),
+                    UpgradeRefusal::NotPossibleHere => ("not possible here", "hier nicht möglich"),
+                    _ => ("not available", "nicht verfügbar"),
+                };
+                (
+                    tr(l, &format!("{head} ({en})"), &format!("{head} ({de})")),
+                    Next::Info,
+                )
+            }
+        };
+        items.push(line);
+    }
+}
+
+/// One line per furnishing set of the catalog: its price, or whether it is switched on.
+fn furnishing_lines(items: &mut Vec<(String, Next)>, c: &Controller, id: &str, l: Lang) {
+    let sets = c
+        .property(id)
+        .map(|p| p.furnish.clone())
+        .unwrap_or_default();
+    if sets.is_empty() {
+        items.push((
+            tr(
+                l,
+                "No furnishing for this home",
+                "Keine Einrichtung für dieses Zuhause",
+            ),
+            Next::Info,
+        ));
+    }
+    let imp = c.state.improvements(id);
+    for s in sets {
+        let owned = imp.is_some_and(|i| i.sets.contains(&s.name));
+        let on = imp.is_some_and(|i| i.active.contains(&s.name));
+        let name = s.name.clone();
+        items.push(match (owned, on) {
+            (false, _) => (
+                format!("{name} - {}", dollars(s.cost)),
+                Next::BuySet(id.to_string(), name),
+            ),
+            (true, true) => (
+                tr(l, &format!("{name} (on)"), &format!("{name} (an)")),
+                Next::SwitchSet(id.to_string(), name, false),
+            ),
+            (true, false) => (
+                tr(l, &format!("{name} (off)"), &format!("{name} (aus)")),
+                Next::SwitchSet(id.to_string(), name, true),
+            ),
+        });
+    }
+}
+
 fn dollars(v: i64) -> String {
-    let d = v.abs().to_string();
+    let d = v.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in d.chars().enumerate() {
         if i > 0 && (d.len() - i) % 3 == 0 {
@@ -432,6 +571,7 @@ impl Menu {
                         Next::Info,
                     ));
                     items.extend(parking_lines(c, host, &id, l));
+                    home_lines(&mut items, c, &id, l);
                     items.push((
                         tr(l, "End lease", "Mietvertrag beenden"),
                         Next::EndLease(id.clone()),
@@ -457,10 +597,7 @@ impl Menu {
                             Next::Info,
                         ));
                     }
-                    items.push((
-                        tr(l, "Upgrades", "Ausbauten"),
-                        Next::Go(Page::Upgrades(id.clone())),
-                    ));
+                    home_lines(&mut items, c, &id, l);
                     items.push((tr(l, "Renovate", "Renovieren"), Next::Renovate(id.clone())));
                     if o.tenant_rent > 0 {
                         items.push((
@@ -494,28 +631,11 @@ impl Menu {
             }
             Page::Upgrades(id) => {
                 title = tr(l, "Upgrades", "Ausbauten");
-                for u in catalog::UPGRADES.iter() {
-                    let installed = c
-                        .state
-                        .owned(&id)
-                        .is_some_and(|o| o.upgrades.iter().any(|x| x == u.id));
-                    let cost = c
-                        .property(&id)
-                        .map_or(0, |p| p.base_price * u.cost_per_mille / 1000);
-                    let text = if installed {
-                        format!("{} [x]", u.id)
-                    } else {
-                        format!("{} - {}", u.id, dollars(cost))
-                    };
-                    items.push((
-                        text,
-                        if installed {
-                            Next::Info
-                        } else {
-                            Next::Upgrade(id.clone(), u.id)
-                        },
-                    ));
-                }
+                upgrade_lines(&mut items, c, &id, l);
+            }
+            Page::Furnishing(id) => {
+                title = tr(l, "Furnishing", "Einrichtung");
+                furnishing_lines(&mut items, c, &id, l);
             }
             Page::Viewing(id) => {
                 title = c.property(&id).map_or(id.clone(), |p| p.name.clone());
@@ -753,8 +873,15 @@ impl Menu {
                 Next::Renovate(id) => {
                     let _ = c.renovate(host, &id);
                 }
-                Next::Upgrade(id, u) => {
-                    let _ = c.upgrade(host, &id, u);
+                // the upgrade pages stay open after a purchase, to see the new level
+                Next::Level(id, kind) => {
+                    let _ = c.upgrade_level(host, &id, kind);
+                }
+                Next::BuySet(id, set) => {
+                    let _ = c.buy_furnishing(host, &id, &set);
+                }
+                Next::SwitchSet(id, set, on) => {
+                    let _ = c.switch_furnishing(host, &id, &set, on);
                 }
                 Next::Tenant(id) => {
                     if let Err(r) = c.state.let_to_tenant(&c.catalog, &id) {
@@ -803,6 +930,7 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::catalog;
     use crate::core::controller::tests::{controller, FakeHost};
 
     fn texts(s: &Screen) -> Vec<&str> {
@@ -871,17 +999,13 @@ mod tests {
         assert!(texts(&m.screen(&c, &mut h))
             .iter()
             .any(|t| t.contains("Condition 80%")));
+        h.position = c.property("loft_01").unwrap().entrance;
         select(&mut m, &mut c, &mut h, "Upgrades");
-        select(&mut m, &mut c, &mut h, "alarm_pro");
-        assert!(c
-            .state
-            .owned("loft_01")
-            .unwrap()
-            .upgrades
-            .contains(&"alarm_pro".to_string()));
+        select(&mut m, &mut c, &mut h, "Alarm 0/3");
+        assert_eq!(c.state.level("loft_01", UpgradeKind::Alarm), 1);
         assert!(texts(&m.screen(&c, &mut h))
             .iter()
-            .any(|t| t == &"alarm_pro [x]"));
+            .any(|t| t.starts_with("Alarm 1/3 - $5,250")));
         m.press(Key::Back, &mut c, &mut h);
         select(&mut m, &mut c, &mut h, "Find a tenant");
         assert!(c.state.owned("loft_01").unwrap().tenant_rent > 0);
@@ -967,7 +1091,8 @@ mod tests {
         select(&mut m, &mut c, &mut h, "Downtown Loft (rented)");
         let s = texts(&m.screen(&c, &mut h)).join("|");
         assert!(s.contains("End lease") && s.contains("Rent $1,050"), "{s}");
-        assert!(!s.contains("Sell") && !s.contains("Upgrades") && !s.contains("tenant"));
+        assert!(!s.contains("Sell") && !s.contains("tenant"));
+        assert!(s.contains("Upgrades"), "a renter may fit a little: {s}");
         select(&mut m, &mut c, &mut h, "End lease");
         assert!(c.state.leases.is_empty());
         assert_eq!(m.page(), &Page::Owned);

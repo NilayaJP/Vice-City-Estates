@@ -5,6 +5,7 @@ use super::skip::SkipRefusal;
 use super::state::Refusal;
 use super::storage::StorageRefusal;
 use super::travel::TravelRefusal;
+use super::upgrades::{Kind as UpgradeKind, UpgradeRefusal};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lang {
@@ -169,6 +170,31 @@ pub enum Msg {
     CustodyFull {
         name: String,
     },
+    UpgradeRefused(UpgradeRefusal),
+    /// An upgrade level was fitted.
+    LevelFitted {
+        name: String,
+        kind: UpgradeKind,
+        level: u8,
+    },
+    /// A furnishing set was bought and the game set it up.
+    SetBought {
+        name: String,
+        set: String,
+    },
+    /// A furnishing set was bought but the game could not set it up now (it stays switched off).
+    SetBoughtInactive {
+        name: String,
+        set: String,
+    },
+    SetSwitched {
+        set: String,
+        active: bool,
+    },
+    /// The switched-on furnishing of a home could not be set up again (after a load or arrival).
+    FurnishingNotSetUp {
+        name: String,
+    },
     Saved,
     SaveFailed,
     NotAtAProperty,
@@ -178,7 +204,7 @@ pub enum Msg {
 }
 
 fn money(v: i64) -> String {
-    let digits = v.abs().to_string();
+    let digits = v.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i) % 3 == 0 {
@@ -308,6 +334,25 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
             format!("The goods stored at {name} do not fit into custody right now; they stay where they are and are tried again later."),
             format!("Die in {name} gelagerten Sachen passen gerade nicht in die Verwahrung; sie bleiben, wo sie sind, und es wird später erneut versucht."),
         ),
+        Msg::UpgradeRefused(r) => upgrade_refusal(de, r),
+        Msg::LevelFitted { name, kind, level } => {
+            let label = kind_label(lang, *kind);
+            pick(format!("{name}: {label} level {level} fitted."), format!("{name}: {label} Stufe {level} eingebaut."))
+        }
+        Msg::SetBought { name, set } => pick(
+            format!("{name}: furnishing {set} bought and set up."),
+            format!("{name}: Einrichtung {set} gekauft und aufgestellt."),
+        ),
+        Msg::SetBoughtInactive { name, set } => pick(
+            format!("{name}: furnishing {set} bought, but the game could not set it up right now. Switch it on later on the Furnishing page."),
+            format!("{name}: Einrichtung {set} gekauft, aber das Spiel konnte sie gerade nicht aufstellen. Schalte sie später auf der Seite Einrichtung ein."),
+        ),
+        Msg::SetSwitched { set, active: true } => pick(format!("Furnishing {set} switched on."), format!("Einrichtung {set} eingeschaltet.")),
+        Msg::SetSwitched { set, active: false } => pick(format!("Furnishing {set} switched off."), format!("Einrichtung {set} ausgeschaltet.")),
+        Msg::FurnishingNotSetUp { name } => pick(
+            format!("The furnishing of {name} could not be set up right now; it stays saved and is tried again when you come back."),
+            format!("Die Einrichtung von {name} konnte gerade nicht aufgestellt werden; sie bleibt gespeichert und wird erneut versucht, wenn du zurückkommst."),
+        ),
         Msg::Saved => pick("Game saved.".into(), "Spiel gespeichert.".into()),
         Msg::SaveFailed => pick("Saving was not possible right now.".into(), "Speichern war gerade nicht möglich.".into()),
         Msg::NotAtAProperty => pick("You are not at one of your properties.".into(), "Du bist an keiner deiner Immobilien.".into()),
@@ -407,6 +452,115 @@ fn refusal(de: bool, r: &Refusal) -> String {
         Refusal::DoorFailed => pick(
             "Going in or out is not possible right now.".into(),
             "Hinein- oder Hinausgehen ist gerade nicht möglich.".into(),
+        ),
+    }
+}
+
+/// The name of an upgrade kind.
+pub fn kind_label(lang: Lang, kind: UpgradeKind) -> &'static str {
+    let de = lang == Lang::De;
+    match kind {
+        UpgradeKind::Alarm => {
+            if de {
+                "Alarmanlage"
+            } else {
+                "Alarm"
+            }
+        }
+        UpgradeKind::Security => {
+            if de {
+                "Sicherheit"
+            } else {
+                "Security"
+            }
+        }
+        UpgradeKind::Comfort => {
+            if de {
+                "Komfort"
+            } else {
+                "Comfort"
+            }
+        }
+        UpgradeKind::Storage => {
+            if de {
+                "Lagerausbau"
+            } else {
+                "Storage"
+            }
+        }
+        UpgradeKind::Parking => {
+            if de {
+                "Parkplätze"
+            } else {
+                "Parking"
+            }
+        }
+    }
+}
+
+fn upgrade_refusal(de: bool, r: &UpgradeRefusal) -> String {
+    let pick = |en: String, d: String| if de { d } else { en };
+    match r {
+        UpgradeRefusal::Off => pick(
+            "Upgrades are switched off in the options.".into(),
+            "Ausbauten sind in den Optionen ausgeschaltet.".into(),
+        ),
+        UpgradeRefusal::Viewing => pick(
+            "Not during a viewing.".into(),
+            "Nicht während einer Besichtigung.".into(),
+        ),
+        UpgradeRefusal::NotHeld => pick(
+            "Only at a home you own or rent.".into(),
+            "Nur in einem Zuhause, das dir gehört oder das du mietest.".into(),
+        ),
+        UpgradeRefusal::NotAtHome => pick(
+            "Go to that home first.".into(),
+            "Geh zuerst zu diesem Zuhause.".into(),
+        ),
+        UpgradeRefusal::MaxLevel => pick(
+            "That is at the highest level already.".into(),
+            "Das ist schon auf der höchsten Stufe.".into(),
+        ),
+        UpgradeRefusal::RentersLimit => pick(
+            "As a renter you can only fit the first alarm and comfort level.".into(),
+            "Als Mieter kannst du nur die erste Stufe von Alarmanlage und Komfort einbauen.".into(),
+        ),
+        UpgradeRefusal::NotPossibleHere => pick(
+            "This home has no room for that.".into(),
+            "Dieses Zuhause hat dafür keinen Platz.".into(),
+        ),
+        UpgradeRefusal::NotEnoughMoney { needed, available } => pick(
+            format!(
+                "Not enough money: {} needed, {} available.",
+                money(*needed),
+                money(*available)
+            ),
+            format!(
+                "Nicht genug Geld: {} nötig, {} vorhanden.",
+                money(*needed),
+                money(*available)
+            ),
+        ),
+        UpgradeRefusal::ChargeFailed => pick(
+            "The payment did not go through; nothing changed.".into(),
+            "Die Zahlung ist nicht durchgegangen; nichts hat sich geändert.".into(),
+        ),
+        UpgradeRefusal::UnknownSet => pick(
+            "There is no such furnishing here.".into(),
+            "Diese Einrichtung gibt es hier nicht.".into(),
+        ),
+        UpgradeRefusal::SetOwned => pick(
+            "You own that furnishing already.".into(),
+            "Diese Einrichtung gehört dir schon.".into(),
+        ),
+        UpgradeRefusal::SetNotOwned => pick(
+            "Buy that furnishing first.".into(),
+            "Kauf diese Einrichtung zuerst.".into(),
+        ),
+        UpgradeRefusal::GameRefused => pick(
+            "The game could not change the furnishing right now; nothing changed.".into(),
+            "Das Spiel konnte die Einrichtung gerade nicht ändern; nichts hat sich geändert."
+                .into(),
         ),
     }
 }
@@ -599,6 +753,11 @@ mod tests {
         assert_eq!(money(1_000), "$1,000");
         assert_eq!(money(1_250_000), "$1,250,000");
         assert_eq!(money(-4_300), "-$4,300");
+        assert_eq!(
+            money(i64::MIN),
+            "-$9,223,372,036,854,775,808",
+            "no overflow"
+        );
     }
 
     #[test]
@@ -710,6 +869,29 @@ mod tests {
             Msg::TravelRefunded { amount: 50 },
             Msg::StorageNotInGameSave,
             Msg::CustodyFull { name: "A".into() },
+            Msg::UpgradeRefused(UpgradeRefusal::RentersLimit),
+            Msg::LevelFitted {
+                name: "A".into(),
+                kind: UpgradeKind::Parking,
+                level: 2,
+            },
+            Msg::SetBought {
+                name: "A".into(),
+                set: "s".into(),
+            },
+            Msg::SetBoughtInactive {
+                name: "A".into(),
+                set: "s".into(),
+            },
+            Msg::SetSwitched {
+                set: "s".into(),
+                active: true,
+            },
+            Msg::SetSwitched {
+                set: "s".into(),
+                active: false,
+            },
+            Msg::FurnishingNotSetUp { name: "A".into() },
             Msg::Saved,
             Msg::SaveFailed,
             Msg::NotAtAProperty,
@@ -811,6 +993,31 @@ mod tests {
         ] {
             let (en, de) = (travel_refusal(false, &r), travel_refusal(true, &r));
             assert!(!en.is_empty() && !de.is_empty() && en != de, "{r:?}");
+        }
+        use UpgradeRefusal as U;
+        for r in [
+            U::Off,
+            U::Viewing,
+            U::NotHeld,
+            U::NotAtHome,
+            U::MaxLevel,
+            U::RentersLimit,
+            U::NotPossibleHere,
+            U::NotEnoughMoney {
+                needed: 2,
+                available: 1,
+            },
+            U::ChargeFailed,
+            U::UnknownSet,
+            U::SetOwned,
+            U::SetNotOwned,
+            U::GameRefused,
+        ] {
+            let (en, de) = (upgrade_refusal(false, &r), upgrade_refusal(true, &r));
+            assert!(!en.is_empty() && !de.is_empty() && en != de, "{r:?}");
+        }
+        for k in UpgradeKind::ALL {
+            assert_ne!(kind_label(Lang::En, k), kind_label(Lang::De, k), "{k:?}");
         }
         assert_eq!(Lang::parse("Deutsch"), Some(Lang::De));
         assert_eq!(Lang::parse("fr"), None);

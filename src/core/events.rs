@@ -8,6 +8,7 @@ use super::catalog::{Catalog, Kind};
 use super::economy;
 use super::options::Level;
 use super::state::State;
+use super::upgrades::{self, Kind as Upgrade};
 use super::{fnv64, Rng};
 
 /// What the game side tells the rules about this month.
@@ -76,8 +77,14 @@ pub fn roll_month(
         let mut rng = Rng::for_month(state.seed, month_index, fnv64(o.id.as_bytes()));
         if sw.burglary {
             if let Some(severity) = burglary_roll(state, catalog, &o.id, &mut rng) {
-                // the cash an owner loses follows the value of the home; insurance halves it
-                let full = economy::monthly_rent(p.base_price, Level::Normal) * i64::from(severity);
+                // the cash an owner loses follows the value of the home; security takes a quarter
+                // off per level, insurance halves the rest
+                let full = shielded(
+                    state,
+                    &o.id,
+                    economy::monthly_rent(p.base_price, Level::Normal)
+                        .saturating_mul(i64::from(severity)),
+                );
                 out.push(Event::Burglary {
                     id: o.id.clone(),
                     severity,
@@ -125,7 +132,7 @@ pub fn roll_month(
                 out.push(Event::Burglary {
                     id: l.id.clone(),
                     severity,
-                    loss: l.rent * i64::from(severity),
+                    loss: shielded(state, &l.id, l.rent.saturating_mul(i64::from(severity))),
                 });
             }
         }
@@ -140,11 +147,20 @@ pub fn roll_month(
     out
 }
 
+/// What is left of a burglary's damage after the security upgrade (a quarter less per level).
+fn shielded(state: &State, id: &str, amount: i64) -> i64 {
+    amount.max(0) / 4 * upgrades::damage_quarters(state.level(id, Upgrade::Security))
+        + amount.max(0) % 4 * upgrades::damage_quarters(state.level(id, Upgrade::Security)) / 4
+}
+
 /// Whether thieves come this month, and how bad it is. Rare (3 percent a month without
-/// protection, at least 0.2 percent), milder with an alarm.
+/// protection, at least 0.2 percent), milder with an alarm feature. Each level of the alarm
+/// upgrade lowers the chance like one point of protection but does not make it milder; that is
+/// what the security upgrade does (see [`shielded`]).
 fn burglary_roll(state: &State, catalog: &Catalog, id: &str, rng: &mut Rng) -> Option<u32> {
     let security = state.security(catalog, id);
-    let chance = 30u32.saturating_sub(security * 8).max(2);
+    let points = security.saturating_add(u32::from(state.level(id, Upgrade::Alarm)));
+    let chance = 30u32.saturating_sub(points.saturating_mul(8)).max(2);
     if !rng.chance(chance) {
         return None;
     }
@@ -168,7 +184,10 @@ pub fn apply(state: &mut State, event: &Event) {
         Event::GangAttack { damage, .. } => *damage,
         Event::Complaint { condition_loss, .. } => *condition_loss,
         Event::WeatherDamage { .. } => 100,
-        Event::Burglary { severity, .. } => 50 * *severity,
+        Event::Burglary { severity, id, .. } => {
+            let full = i64::from(50u32.saturating_mul(*severity));
+            shielded(state, id, full) as u32
+        }
         Event::Raid { .. } => 0,
     };
     if let Some(o) = state.owned.iter_mut().find(|o| o.id == event.property()) {

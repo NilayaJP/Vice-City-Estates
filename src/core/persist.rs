@@ -7,20 +7,24 @@
 
 use std::path::{Path, PathBuf};
 
-use super::catalog::{MAX_SAFE_LIMIT, MAX_STORAGE_SLOTS};
+use super::catalog::{self, MAX_SAFE_LIMIT, MAX_STORAGE_SLOTS};
 use super::economy::Loan;
 use super::fnv64;
 use super::market::Market;
 use super::state::{Lease, MonthSummary, Owned, State, Viewing};
 use super::storage::{self, Goods, Stash, MAX_STACK};
+use super::upgrades::{self, Improvements, Kind};
 
 /// 1: owned properties and history. 2: adds `lease` and `viewing` lines (a version 1 file loads
 /// as a state without leases and without a viewing). 3: adds `stash_cash`, `stash_item`,
 /// `custody_cash`, `custody_item` and `last_travel` lines (older files load with empty stashes
-/// and no trip). 4: adds `refund_pending` and `game_save_pending` lines. Each version went up
+/// and no trip). 4: adds `refund_pending` and `game_save_pending` lines. 5: adds `upgrade` and
+/// `furnish` lines (older files load without upgrade levels or furnishing). Each version went up
 /// because an older reader refuses lines it does not know: with the new number an older mod
 /// leaves the file alone instead of moving it aside.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
+/// The most homes with upgrades or furnishing the file holds.
+pub const MAX_IMPROVED: usize = 1_000;
 /// The largest fast-travel refund kept for later.
 pub const MAX_REFUND_PENDING: i64 = 1_000_000_000;
 const HEADER: &str = "vce-state";
@@ -102,6 +106,24 @@ pub fn to_text(state: &State) -> String {
     if state.game_save_pending {
         out.push_str("game_save_pending\n");
     }
+    for i in &state.improvements {
+        if !i.levels.is_zero() || i.spent > 0 {
+            let levels: Vec<String> = Kind::ALL
+                .iter()
+                .map(|k| i.levels.get(*k).to_string())
+                .collect();
+            out.push_str(&format!(
+                "upgrade {} {} {}\n",
+                i.id,
+                levels.join(" "),
+                i.spent
+            ));
+        }
+        for set in &i.sets {
+            let on = u8::from(i.active.contains(set));
+            out.push_str(&format!("furnish {} {set} {on}\n", i.id));
+        }
+    }
     let sum = fnv64(out.as_bytes());
     out.push_str(&format!("checksum {sum:016x}\n"));
     out
@@ -145,8 +167,10 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
         last_travel: None,
         refund_pending: 0,
         game_save_pending: false,
+        improvements: Vec::new(),
     };
     let mut have_seed = false;
+    let mut upgrade_lines: Vec<String> = Vec::new();
     let mut custody_cash_seen = false;
     for (n, line) in lines.enumerate() {
         let line_no = n + 2;
@@ -273,6 +297,52 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
                     .ok_or_else(|| bad("bad refund"))?;
             }
             ["game_save_pending"] => state.game_save_pending = true,
+            ["upgrade", id, alarm, security, comfort, store, parking, spent] => {
+                if upgrade_lines.iter().any(|x| x == id) {
+                    return Err(bad("upgrade twice"));
+                }
+                let mut levels = upgrades::Levels::default();
+                for (kind, text) in Kind::ALL
+                    .iter()
+                    .zip([alarm, security, comfort, store, parking])
+                {
+                    let level = text
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|l| *l <= kind.max_level())
+                        .ok_or_else(|| bad("bad upgrade level"))?;
+                    levels.set(*kind, level);
+                }
+                let spent = num(spent)
+                    .ok()
+                    .filter(|v| (0..=upgrades::MAX_SPENT).contains(v))
+                    .ok_or_else(|| bad("bad upgrade spend"))?;
+                let imp = improved(&mut state, id).ok_or_else(|| bad("too many homes"))?;
+                imp.levels = levels;
+                imp.spent = spent;
+                upgrade_lines.push((*id).to_string());
+            }
+            ["furnish", id, set, on] => {
+                let on = match *on {
+                    "1" => true,
+                    "0" => false,
+                    _ => return Err(bad("bad furnish flag")),
+                };
+                if !catalog::valid_set_name(set) {
+                    return Err(bad("bad furnish set"));
+                }
+                let imp = improved(&mut state, id).ok_or_else(|| bad("too many homes"))?;
+                if imp.sets.iter().any(|s| s == set) {
+                    return Err(bad("furnish set twice"));
+                }
+                if imp.sets.len() >= catalog::MAX_FURNISH_SETS {
+                    return Err(bad("too many furnish sets"));
+                }
+                imp.sets.push((*set).to_string());
+                if on {
+                    imp.active.push((*set).to_string());
+                }
+            }
             _ => return Err(bad("unknown line")),
         }
     }
@@ -282,12 +352,29 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
             why: "no seed",
         });
     }
+    state.improvements.retain(|i| !i.is_empty());
     Ok(state)
 }
 
 /// A whole number from 1 to `max`.
 fn count_in(text: &str, max: u32) -> Option<u32> {
     text.parse::<u32>().ok().filter(|n| (1..=max).contains(n))
+}
+
+/// The improvements of `id` while loading (made if missing); `None` past [`MAX_IMPROVED`].
+fn improved<'a>(state: &'a mut State, id: &str) -> Option<&'a mut Improvements> {
+    let at = match state.improvements.iter().position(|i| i.id == id) {
+        Some(at) => at,
+        None if state.improvements.len() >= MAX_IMPROVED => return None,
+        None => {
+            state.improvements.push(Improvements {
+                id: id.to_string(),
+                ..Improvements::default()
+            });
+            state.improvements.len() - 1
+        }
+    };
+    Some(&mut state.improvements[at])
 }
 
 /// The stash of `id` while loading (made if missing); `None` past [`storage::MAX_STASHES`].
@@ -431,7 +518,7 @@ mod tests {
         let s = sample();
         let text = to_text(&s);
         assert!(
-            text.starts_with("vce-state 4\n")
+            text.starts_with("vce-state 5\n")
                 && text.lines().last().unwrap().starts_with("checksum ")
         );
         assert_eq!(from_text(&text).unwrap(), s);
@@ -638,6 +725,115 @@ mod tests {
         assert_eq!(s.last_travel, Some(9));
     }
 
+    fn with_improvements() -> State {
+        let mut s = sample();
+        s.with_improvements("loft_01", |i| {
+            i.levels.set(Kind::Alarm, 3);
+            i.levels.set(Kind::Parking, 2);
+            i.spent = 123_456;
+            i.sets = vec!["set_b".into(), "set_a".into()];
+            i.active = vec!["set_a".into()];
+        });
+        s.with_improvements("bungalow_03", |i| i.sets.push("set_c".into()));
+        s
+    }
+
+    #[test]
+    fn upgrades_and_furnishing_survive_a_round_trip() {
+        let s = with_improvements();
+        let text = to_text(&s);
+        assert!(
+            text.contains("\nupgrade loft_01 3 0 0 0 2 123456\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nfurnish loft_01 set_b 0\nfurnish loft_01 set_a 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nfurnish bungalow_03 set_c 0\n")
+                && !text.contains("upgrade bungalow_03"),
+            "no levels, no upgrade line: {text}"
+        );
+        assert_eq!(from_text(&text).unwrap(), s, "order and values kept");
+        let plain = to_text(&sample());
+        assert!(!plain.contains("upgrade ") && !plain.contains("furnish "));
+    }
+
+    #[test]
+    fn files_of_every_older_version_load_without_upgrades() {
+        for v in 1..=4 {
+            let text = signed(&format!(
+                "vce-state {v}\nseed 3\nlast_month 24300\nowned loft_01 24290 350000 800 1 0 0 alarm_basic -\n"
+            ));
+            let s = from_text(&text).unwrap_or_else(|e| panic!("version {v}: {e:?}"));
+            assert!(s.improvements.is_empty(), "version {v}");
+            assert_eq!(s.owned[0].upgrades, vec!["alarm_basic".to_string()]);
+        }
+    }
+
+    #[test]
+    fn bad_upgrade_and_furnish_lines_are_load_errors_never_panics() {
+        let many_homes: String = (0..=MAX_IMPROVED)
+            .map(|i| format!("furnish p{i} s 0\n"))
+            .collect();
+        let many_sets: String = (0..=catalog::MAX_FURNISH_SETS)
+            .map(|i| format!("furnish p s{i} 0\n"))
+            .collect();
+        for lines in [
+            "upgrade p 4 0 0 0 0 0".to_string(),
+            "upgrade p 0 0 0 0 3 0".to_string(),
+            "upgrade p 0 0 0 0 0 -1".to_string(),
+            format!("upgrade p 0 0 0 0 0 {}", upgrades::MAX_SPENT + 1),
+            "upgrade p 0 0 0 0 0 99999999999999999999".to_string(),
+            "upgrade p 1 1 1 1 x 0".to_string(),
+            "upgrade p 1 1 1 1 -1 0".to_string(),
+            "upgrade p 1 1 1 1 1".to_string(),
+            "upgrade p 1 0 0 0 0 5\nupgrade p 2 0 0 0 0 5".to_string(),
+            "furnish p s 2".to_string(),
+            "furnish p s".to_string(),
+            "furnish p a/b 1".to_string(),
+            format!("furnish p {} 1", "x".repeat(catalog::MAX_SET_NAME + 1)),
+            "furnish p s 1\nfurnish p s 0".to_string(),
+            many_sets.trim_end().to_string(),
+            many_homes.trim_end().to_string(),
+        ] {
+            let text = signed(&format!("vce-state 5\nseed 1\n{lines}\n"));
+            assert!(
+                matches!(from_text(&text), Err(LoadError::Bad { .. })),
+                "{}: {:?}",
+                lines.lines().next().unwrap_or(""),
+                from_text(&text).map(|_| ())
+            );
+        }
+        // the limits themselves load; an all-zero line is dropped
+        let ok = signed(&format!(
+            "vce-state 5\nseed 1\nupgrade p 3 3 3 3 2 {}\nupgrade q 0 0 0 0 0 0\n",
+            upgrades::MAX_SPENT
+        ));
+        let s = from_text(&ok).unwrap();
+        assert_eq!(s.improvements.len(), 1);
+        assert_eq!(s.improvements[0].levels.get(Kind::Parking), 2);
+    }
+
+    #[test]
+    fn a_damaged_upgrade_line_falls_back_to_the_backup() {
+        let d = dir("upgrade");
+        let path = d.join("estates-state.txt");
+        let good = with_improvements();
+        save(&path, &good).unwrap();
+        save(&path, &good).unwrap();
+        let text = to_text(&good);
+        let body = text[..text.rfind("checksum").unwrap()]
+            .replace("upgrade loft_01 3 0 0 0 2", "upgrade loft_01 9 0 0 0 2");
+        std::fs::write(&path, signed(&body)).unwrap();
+        match load(&path) {
+            Loaded::FromBackup(s, _) => assert_eq!(s, good),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_bad_trip_time_is_dropped_and_the_rest_loads() {
         for line in [
@@ -697,8 +893,8 @@ mod tests {
             Err(LoadError::BadChecksum)
         );
         assert_eq!(
-            from_text(&text.replace("vce-state 4", "vce-state 5")),
-            Err(LoadError::Newer(5))
+            from_text(&text.replace("vce-state 5", "vce-state 6")),
+            Err(LoadError::Newer(6))
         );
         let cut = &text[..text.len() / 2];
         assert!(matches!(
@@ -779,7 +975,7 @@ mod tests {
     fn a_file_from_a_newer_mod_is_left_alone() {
         let d = dir("new");
         let path = d.join("estates-state.txt");
-        let text = to_text(&sample()).replace("vce-state 4", "vce-state 9");
+        let text = to_text(&sample()).replace("vce-state 5", "vce-state 9");
         std::fs::write(&path, &text).unwrap();
         assert_eq!(load(&path), Loaded::TooNew(9));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "untouched");

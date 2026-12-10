@@ -717,7 +717,10 @@ mod flow {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("estates-state.txt");
-        let newer = crate::core::persist::to_text(&c.state).replace("vce-state 4", "vce-state 9");
+        let newer = crate::core::persist::to_text(&c.state).replace(
+            &format!("vce-state {}", crate::core::persist::VERSION),
+            "vce-state 9",
+        );
         std::fs::write(&path, &newer).unwrap();
         let mut frozen = controller(Some(path.clone()));
         assert!(frozen.is_frozen());

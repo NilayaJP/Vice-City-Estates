@@ -12,6 +12,7 @@ use super::economy::{self, Loan, RunningCosts};
 use super::market::Market;
 use super::options::Options;
 use super::storage::{Capacity, Goods, Stash, MAX_CUSTODY_ENTRIES};
+use super::upgrades::{self, Improvements, Kind, UpgradeRefusal};
 
 /// Months of history kept for the statement.
 pub const HISTORY_MONTHS: usize = 36;
@@ -81,6 +82,8 @@ pub struct State {
     pub refund_pending: i64,
     /// A stash or safe change was recorded but the game did not confirm saving afterwards.
     pub game_save_pending: bool,
+    /// Upgrade levels and furnishing of held homes (only non-empty ones are kept).
+    pub improvements: Vec<Improvements>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +188,16 @@ pub enum WorkKind {
     Renovation,
 }
 
+/// A checked upgrade level: charge `cost`, then `commit_level`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LevelPlan {
+    pub id: String,
+    pub kind: Kind,
+    /// The level reached.
+    pub level: u8,
+    pub cost: i64,
+}
+
 /// A checked piece of work on a property: charge `cost`, then `commit_work`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Work {
@@ -250,6 +263,7 @@ impl State {
             last_travel: None,
             refund_pending: 0,
             game_save_pending: false,
+            improvements: Vec::new(),
         }
     }
 
@@ -295,10 +309,169 @@ impl State {
             self.storage_slots(catalog, id)
                 .min(catalog::MAX_STORAGE_SLOTS)
         };
+        let slots = slots
+            .saturating_add(upgrades::storage_bonus(p, self.level(id, Kind::Storage)))
+            .min(catalog::MAX_STORAGE_SLOTS);
         Capacity {
             slots,
             safe: p.safe_limit.max(0),
         }
+    }
+
+    /// The upgrades and furnishing of a home (`None`: nothing done there).
+    pub fn improvements(&self, id: &str) -> Option<&Improvements> {
+        self.improvements.iter().find(|i| i.id == id)
+    }
+
+    /// Changes the improvements of `id` (made if missing); empty ones are dropped afterwards.
+    pub fn with_improvements<R>(&mut self, id: &str, f: impl FnOnce(&mut Improvements) -> R) -> R {
+        let at = match self.improvements.iter().position(|i| i.id == id) {
+            Some(at) => at,
+            None => {
+                self.improvements.push(Improvements {
+                    id: id.to_string(),
+                    ..Improvements::default()
+                });
+                self.improvements.len() - 1
+            }
+        };
+        let r = f(&mut self.improvements[at]);
+        if self.improvements[at].is_empty() {
+            self.improvements.remove(at);
+        }
+        r
+    }
+
+    /// The level of an upgrade that counts now: an owner's as fitted, a renter's at most what a
+    /// renter may fit, 0 for a home not held.
+    pub fn level(&self, id: &str, kind: Kind) -> u8 {
+        let Some(imp) = self.improvements(id) else {
+            return 0;
+        };
+        let level = imp.levels.get(kind);
+        if self.owned(id).is_some() {
+            level
+        } else if self.lease(id).is_some() {
+            level.min(kind.renter_max())
+        } else {
+            0
+        }
+    }
+
+    /// How well the player rests at the home: the catalog's level, one more with comfort 3.
+    pub fn rest_level(&self, catalog: &Catalog, id: &str) -> u8 {
+        catalog.get(id).map_or(0, |p| {
+            upgrades::rest_with_comfort(p.rest_level(), self.level(id, Kind::Comfort))
+        })
+    }
+
+    /// Outdoor parking places the parking upgrade adds to the first outdoor zone.
+    pub fn parking_bonus(&self, catalog: &Catalog, id: &str) -> u32 {
+        catalog.get(id).map_or(0, |p| {
+            upgrades::parking_bonus(p, self.level(id, Kind::Parking))
+        })
+    }
+
+    /// Drops the improvements of homes the player no longer holds (sold, lease ended, lost) and
+    /// returns them, so the game side can switch their furnishing off. Nothing is refunded.
+    pub fn sweep_improvements(&mut self) -> Vec<Improvements> {
+        let (kept, gone): (Vec<Improvements>, Vec<Improvements>) =
+            std::mem::take(&mut self.improvements)
+                .into_iter()
+                .partition(|i| self.owned(&i.id).is_some() || self.lease(&i.id).is_some());
+        self.improvements = kept;
+        gone
+    }
+
+    /// Checks the next level of an upgrade at a held home (not one the bank is selling): the
+    /// level it reaches and what it costs. Nothing changes yet.
+    pub fn prepare_level(
+        &self,
+        catalog: &Catalog,
+        options: &Options,
+        id: &str,
+        kind: Kind,
+        available: i64,
+    ) -> Result<LevelPlan, UpgradeRefusal> {
+        let p = catalog.get(id).ok_or(UpgradeRefusal::NotHeld)?;
+        let renter = match (self.owned(id), self.lease(id)) {
+            (Some(_), _) if self.in_forced_sale(id) => return Err(UpgradeRefusal::NotHeld),
+            (Some(_), _) => false,
+            (None, Some(_)) => true,
+            (None, None) => return Err(UpgradeRefusal::NotHeld),
+        };
+        let levels = self.improvements(id).map(|i| i.levels).unwrap_or_default();
+        let level = upgrades::check_level(p, &levels, kind, renter)?;
+        let cost = upgrades::level_cost(
+            p.base_price,
+            kind,
+            levels.get(kind),
+            options.upgrade_cost_percent,
+        )
+        .ok_or(UpgradeRefusal::MaxLevel)?;
+        if cost > available {
+            return Err(UpgradeRefusal::NotEnoughMoney {
+                needed: cost,
+                available,
+            });
+        }
+        Ok(LevelPlan {
+            id: id.to_string(),
+            kind,
+            level,
+            cost,
+        })
+    }
+
+    /// Records a level the game side has charged.
+    pub fn commit_level(&mut self, plan: &LevelPlan) {
+        self.with_improvements(&plan.id, |i| {
+            i.levels.set(plan.kind, plan.level);
+            i.spent = i.spent.saturating_add(plan.cost).min(upgrades::MAX_SPENT);
+        });
+    }
+
+    /// Checks buying a furnishing set at a held home: its price. Nothing changes yet.
+    pub fn prepare_set(
+        &self,
+        catalog: &Catalog,
+        id: &str,
+        set: &str,
+        available: i64,
+    ) -> Result<i64, UpgradeRefusal> {
+        let p = catalog.get(id).ok_or(UpgradeRefusal::NotHeld)?;
+        if !self.holds(id) || self.in_forced_sale(id) {
+            return Err(UpgradeRefusal::NotHeld);
+        }
+        let none = Improvements::default();
+        let cost = upgrades::check_buy_set(p, self.improvements(id).unwrap_or(&none), set)?;
+        if cost > available {
+            return Err(UpgradeRefusal::NotEnoughMoney {
+                needed: cost,
+                available,
+            });
+        }
+        Ok(cost)
+    }
+
+    /// Records a furnishing set the game side has charged (switched off until switched on).
+    pub fn commit_set(&mut self, id: &str, set: &str) {
+        self.with_improvements(id, |i| {
+            if !i.sets.iter().any(|s| s == set) && i.sets.len() < catalog::MAX_FURNISH_SETS {
+                i.sets.push(set.to_string());
+            }
+        });
+    }
+
+    /// Records that the game switched a bought set on or off.
+    pub fn record_set_active(&mut self, id: &str, set: &str, active: bool) {
+        self.with_improvements(id, |i| {
+            let owned = i.sets.iter().any(|s| s == set);
+            i.active.retain(|s| s != set);
+            if active && owned {
+                i.active.push(set.to_string());
+            }
+        });
     }
 
     /// Moves the stashes of properties the player no longer holds into custody. Returns the ids
