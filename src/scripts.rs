@@ -364,14 +364,10 @@ impl Plan {
             Some(Action::Tracking) => match (&self.trk, &self.trk_scan) {
                 (None, _) => out.push("TRK the [layout] entries for it are missing".into()),
                 (Some(_), Some(_)) => out.push("TRK a scan is still running".into()),
-                (Some(t), None) if !t.wants_scan() => crate::tracking::dump(
-                    mem,
-                    t,
-                    &crate::tracking::tls_blocks(),
-                    &[],
-                    &self.dir,
-                    out,
-                ),
+                (Some(t), None) if !t.wants_scan() => {
+                    let blocks = crate::tracking::candidate_blocks(mem, t, out);
+                    crate::tracking::dump(mem, t, &blocks, &[], &self.dir, out)
+                }
                 (Some(_), None) => {
                     // the heap scan runs a little each frame; the dump follows when it is done
                     let sc = crate::tracking::Scanner::new(crate::win::private_regions());
@@ -416,14 +412,8 @@ impl Plan {
                         if let Some(sc) = self.trk_scan.take() {
                             out.push(format!("TRK scan done, {} MiB", sc.scanned >> 20));
                             let found = sc.finish();
-                            crate::tracking::dump(
-                                mem,
-                                t,
-                                &crate::tracking::tls_blocks(),
-                                &found,
-                                &self.dir,
-                                out,
-                            );
+                            let blocks = crate::tracking::candidate_blocks(mem, t, out);
+                            crate::tracking::dump(mem, t, &blocks, &found, &self.dir, out);
                         }
                     }
                 }

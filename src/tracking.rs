@@ -77,6 +77,11 @@ impl TrkLayout {
                 .ok_or_else(|| format!("[layout] {n} is missing"))?;
             o.insert(n.to_owned(), *v);
         }
+        for n in ["TRK_SCAN", "TRK_TLS_SITE"] {
+            if let Some(v) = map.get(n) {
+                o.insert(n.to_owned(), *v);
+            }
+        }
         Ok(TrkLayout { base, o })
     }
 
@@ -636,10 +641,45 @@ pub fn dump(
     }
 }
 
+/// The index of the title's static block in the thread-local storage arrays: the loader replaced
+/// each load of the array with a call to a small routine that adds `index * 8`. The private ini
+/// names one such site (`TRK_TLS_SITE`, an rva); the index is read from that routine.
+pub fn title_tls_index(mem: &dyn Mem, l: &TrkLayout, out: &mut Vec<String>) -> Option<usize> {
+    let site = l.rva("TRK_TLS_SITE");
+    if l.g("TRK_TLS_SITE") == 0 {
+        return None;
+    }
+    let b = mem.bytes(site, 9)?;
+    if b[0] != 0xE8 {
+        out.push(format!(
+            "TRK TLS site not patched (starts with {:02X}): index 0",
+            b[0]
+        ));
+        return Some(0);
+    }
+    let rel = i32::from_le_bytes(b[1..5].try_into().unwrap()) as i64;
+    let thunk = (site as i64 + 5 + rel) as usize;
+    let t = mem.bytes(thunk, 32)?;
+    let found = (0..t.len().saturating_sub(6)).find_map(|i| {
+        (t[i] == 0x8D && t[i + 1] & 0xC0 == 0x80)
+            .then(|| u32::from_le_bytes(t[i + 2..i + 6].try_into().unwrap()) as usize / 8)
+    });
+    out.push(format!(
+        "TRK TLS routine at {thunk:#x}: index {}",
+        found.map_or("not found".to_owned(), |v| v.to_string())
+    ));
+    found
+}
+
+/// The candidates for the thread-local blocks: the title's entry only if its `index` is known.
+pub fn candidate_blocks(mem: &dyn Mem, l: &TrkLayout, out: &mut Vec<String>) -> Vec<usize> {
+    tls_blocks(title_tls_index(mem, l, out))
+}
+
 /// The candidates for the thread-local blocks: the first entries of the thread-local storage
 /// array of every thread of this process (found through the thread environment blocks).
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub fn tls_blocks() -> Vec<usize> {
+pub fn tls_blocks(index: Option<usize>) -> Vec<usize> {
     #[repr(C)]
     struct ThreadEntry {
         size: u32,
@@ -675,6 +715,15 @@ pub fn tls_blocks() -> Vec<usize> {
     let mut take = |array: usize| {
         // the title's static block sits at an index the loader got from the OS, not at 0:
         // take the whole array, 64 entries at a time, until it ends
+        if let Some(i) = index {
+            if let Some(b) = crate::win::read_bytes(array + 8 * i, 8) {
+                let p = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
+                if p != 0 && !blocks.contains(&p) {
+                    blocks.push(p);
+                }
+            }
+            return;
+        }
         for chunk in 0..32 {
             let Some(b) = crate::win::read_bytes(array + 512 * chunk, 512) else {
                 break;
@@ -744,7 +793,7 @@ pub fn tls_blocks() -> Vec<usize> {
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
-pub fn tls_blocks() -> Vec<usize> {
+pub fn tls_blocks(_index: Option<usize>) -> Vec<usize> {
     Vec::new()
 }
 
@@ -782,6 +831,10 @@ mod tests {
     const BASE: usize = 0x1_0000_0000;
 
     fn layout() -> TrkLayout {
+        TrkLayout::from_map(&layout_map(), BASE).unwrap()
+    }
+
+    fn layout_map() -> HashMap<String, usize> {
         let mut m = HashMap::new();
         for (n, v) in [
             ("TRK_HEAP", 0x100usize),
@@ -827,7 +880,7 @@ mod tests {
         ] {
             m.insert(n.to_owned(), v);
         }
-        TrkLayout::from_map(&m, BASE).unwrap()
+        m
     }
 
     /// A world with one live Table B entry whose handles resolve to delegates that share a data
@@ -949,7 +1002,7 @@ mod tests {
         // the test process has thread-local storage in at least this thread
         std::thread_local! { static X: std::cell::Cell<u32> = const { std::cell::Cell::new(7) }; }
         X.with(|x| x.set(8));
-        assert!(!tls_blocks().is_empty());
+        assert!(!tls_blocks(None).is_empty());
     }
 
     #[test]
@@ -978,6 +1031,33 @@ mod tests {
         let at = x.as_ptr() as usize;
         let regions = crate::win::private_regions();
         assert!(regions.iter().any(|(s, l)| at >= *s && at < s + l));
+    }
+
+    #[test]
+    fn the_tls_index_is_read_from_the_routine_the_loader_put_in() {
+        let mut m = Fake::default();
+        // site at BASE+0x500: call to a routine at BASE+0x800 that does lea rax,[rax+0x1A8]
+        let site = BASE + 0x500;
+        let rel = (BASE + 0x800) as i64 - (site as i64 + 5);
+        let mut call = vec![0xE8];
+        call.extend((rel as i32).to_le_bytes());
+        call.extend([0x0F, 0x1F, 0x40, 0x00]);
+        m.put(site, &call);
+        let mut code = vec![
+            0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0, 0x48, 0x8D, 0x80,
+        ];
+        code.extend(0x1A8u32.to_le_bytes());
+        code.push(0xC3);
+        code.resize(32, 0xCC);
+        m.put(BASE + 0x800, &code);
+        let mut map = layout_map();
+        map.insert("TRK_TLS_SITE".into(), 0x500);
+        let l = TrkLayout::from_map(&map, BASE).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(title_tls_index(&m, &l, &mut out), Some(0x35));
+        // an unpatched load means index 0
+        m.put(site, &[0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0]);
+        assert_eq!(title_tls_index(&m, &l, &mut out), Some(0));
     }
 
     #[test]
