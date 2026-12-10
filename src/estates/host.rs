@@ -88,6 +88,9 @@ pub struct GameHost {
     money: Option<InFlight>,
     /// Interiors already told to lie outside their own box (told once each).
     odd_boxes: std::collections::HashSet<u64>,
+    /// Money refusals already logged since the last money step that went through: a refund
+    /// retried by every tick is told once per amount and reason.
+    money_said: std::collections::HashSet<String>,
     log: Vec<String>,
 }
 
@@ -103,7 +106,18 @@ impl GameHost {
             fleet: Fleet::default(),
             money: None,
             odd_boxes: Default::default(),
+            money_said: Default::default(),
             log: Vec::new(),
+        }
+    }
+
+    /// A money refusal, logged once until a money step goes through.
+    fn money_note(&mut self, line: String) {
+        if self.money_said.len() >= 32 {
+            self.money_said.clear();
+        }
+        if self.money_said.insert(line.clone()) {
+            self.log.push(line);
         }
     }
 
@@ -337,7 +351,7 @@ impl GameHost {
                     .sum(),
             ),
             Err(e) => {
-                self.log.push(format!("ESTATES money: {e}"));
+                self.money_note(format!("ESTATES money: {e}"));
                 None
             }
         }
@@ -415,6 +429,7 @@ impl Host for GameHost {
                     until: self.now + MONEY_SETTLE_MS,
                 });
                 self.log.push(format!("ESTATES money: charged ${amount}"));
+                self.money_said.clear();
                 true
             }
             Ok(false) => false,
@@ -439,7 +454,7 @@ impl Host for GameHost {
             return false;
         };
         if wallet.saturating_add(amount) > limit {
-            self.log.push(format!(
+            self.money_note(format!(
                 "ESTATES money: a credit of ${amount} would pass the wallet limit (${limit}): refused"
             ));
             return false;
@@ -454,11 +469,12 @@ impl Host for GameHost {
                     until: self.now + MONEY_SETTLE_MS,
                 });
                 self.log.push(format!("ESTATES money: credited ${amount}"));
+                self.money_said.clear();
                 true
             }
             Ok(false) => false,
             Err(e) => {
-                self.log.push(format!("ESTATES money: credit failed: {e}"));
+                self.money_note(format!("ESTATES money: credit failed: {e}"));
                 false
             }
         }
@@ -1014,6 +1030,29 @@ mod tests {
         assert!(h.take_log().iter().any(|l| l.contains("wallet limit")));
         p.lock().unwrap().refuse = true;
         assert!(!h.charge(10) && !h.credit(10));
+    }
+
+    #[test]
+    fn a_refused_credit_retried_every_tick_is_logged_once_per_amount() {
+        let (mut h, p, _) = full();
+        h.begin(0);
+        for _ in 0..5 {
+            assert!(!h.credit(16_000));
+        }
+        assert!(!h.credit(17_000));
+        let limit = |h: &mut GameHost| {
+            h.take_log()
+                .iter()
+                .filter(|l| l.contains("wallet limit"))
+                .count()
+        };
+        assert_eq!(limit(&mut h), 2, "once for each amount");
+        // after it went through, the same refusal is news again
+        assert!(h.credit(100));
+        p.lock().unwrap().wallet = 5_100;
+        h.begin(10_000);
+        assert!(!h.credit(16_000));
+        assert_eq!(limit(&mut h), 1);
     }
 
     #[test]

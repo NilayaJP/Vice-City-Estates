@@ -135,6 +135,14 @@ pub fn parse(lines: &[(String, String)]) -> (Settings, Vec<String>) {
                 None => notes.push(format!("[estates] {key}: unknown key {v}")),
             },
             "wallet_limit" => match v.parse::<i64>() {
+                // the wallet is told from the bank stack by its size: no limit up there
+                Ok(n) if n >= crate::money::BANK_MIN => {
+                    s.wallet_limit = None;
+                    notes.push(format!(
+                        "[estates] wallet_limit {n}: must stay below {}, credits stay off",
+                        crate::money::BANK_MIN
+                    ));
+                }
                 Ok(n) if n > 0 => s.wallet_limit = Some(n),
                 Ok(_) => s.wallet_limit = None,
                 Err(_) => notes.push(format!("[estates] wallet_limit: not a whole number: {v}")),
@@ -195,6 +203,19 @@ mod tests {
         assert_eq!(notes.len(), 2, "{notes:?}");
         let (s, _) = parse(&lines(&[("estates_enabled", "maybe")]));
         assert!(!s.enabled, "anything unclear stays off");
+    }
+
+    #[test]
+    fn a_wallet_limit_at_the_bank_stack_size_is_refused() {
+        // the wallet is told from the bank stack by its size: a limit up there would mix them
+        let big = crate::money::BANK_MIN.to_string();
+        let (s, notes) = parse(&lines(&[("wallet_limit", big.as_str())]));
+        assert_eq!(s.wallet_limit, None);
+        assert!(notes[0].contains("wallet_limit"), "{notes:?}");
+        let below = (crate::money::BANK_MIN - 1).to_string();
+        let (s, notes) = parse(&lines(&[("wallet_limit", below.as_str())]));
+        assert_eq!(s.wallet_limit, Some(crate::money::BANK_MIN - 1));
+        assert!(notes.is_empty());
     }
 
     #[test]
