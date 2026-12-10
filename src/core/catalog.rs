@@ -15,7 +15,8 @@
 //! storage 60
 //! features pool alarm_basic
 //! entrance 100.0 200.0 5.0  # where the player buys and enters
-//! interior some_interior    # optional: the game interior behind the door
+//! interior some_interior    # the game interior behind the door (without one: not offered)
+//! zone outdoor 105.0 210.0 5.0 8.0 2   # parking: outdoor|garage x y z radius capacity
 //! end
 //! ```
 
@@ -71,12 +72,46 @@ pub struct Property {
     pub features: Vec<String>,
     pub entrance: [f32; 3],
     pub interior: Option<String>,
+    /// Where the player's cars count as parked at this property.
+    pub zones: Vec<ParkingZone>,
 }
 
 impl Property {
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
+
+    /// Only properties with a walkable interior are offered for viewing, buying and renting.
+    pub fn offered(&self) -> bool {
+        self.interior.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ZoneKind {
+    /// On the property, in the open.
+    Outdoor,
+    Garage,
+}
+
+impl ZoneKind {
+    pub fn parse(text: &str) -> Option<ZoneKind> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "outdoor" => Some(ZoneKind::Outdoor),
+            "garage" => Some(ZoneKind::Garage),
+            _ => None,
+        }
+    }
+}
+
+/// An area where a car counts as parked: a sphere around `centre`. The capacity is only
+/// counted; a full zone warns, it never removes a car.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParkingZone {
+    pub kind: ZoneKind,
+    pub centre: [f32; 3],
+    pub radius: f32,
+    pub capacity: u32,
 }
 
 /// What an upgrade costs and gives.
@@ -241,7 +276,40 @@ struct Draft {
     features: Vec<String>,
     entrance: Option<[f32; 3]>,
     interior: Option<String>,
+    zones: Vec<ParkingZone>,
     broken: bool,
+}
+
+/// `outdoor|garage X Y Z RADIUS CAPACITY`: finite numbers, a radius above 0, a capacity of 1 or
+/// more.
+fn parse_zone(value: &str) -> Result<ParkingZone, String> {
+    const USAGE: &str = "zone needs outdoor|garage x y z radius capacity";
+    let w: Vec<&str> = value.split_whitespace().collect();
+    let [kind, x, y, z, radius, capacity] = w.as_slice() else {
+        return Err(USAGE.into());
+    };
+    let kind = ZoneKind::parse(kind).ok_or_else(|| format!("unknown zone kind {kind}"))?;
+    let f = |v: &str| {
+        v.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| USAGE.to_string())
+    };
+    let radius = f(radius)?;
+    if radius <= 0.0 {
+        return Err("zone radius must be above 0".into());
+    }
+    let capacity = capacity
+        .parse::<u32>()
+        .ok()
+        .filter(|c| *c > 0)
+        .ok_or("zone capacity must be 1 or more")?;
+    Ok(ParkingZone {
+        kind,
+        centre: [f(x)?, f(y)?, f(z)?],
+        radius,
+        capacity,
+    })
 }
 
 impl Draft {
@@ -302,6 +370,7 @@ impl Draft {
                 }
             }
             "interior" => self.interior = Some(value.to_string()).filter(|v| !v.is_empty()),
+            "zone" => self.zones.push(parse_zone(value)?),
             other => return Err(format!("unknown key {other}")),
         }
         Ok(())
@@ -327,6 +396,7 @@ impl Draft {
             features: self.features,
             entrance: self.entrance.ok_or_else(|| need("entrance"))?,
             interior: self.interior,
+            zones: self.zones,
             id,
         })
     }
@@ -344,6 +414,7 @@ garage 2
 storage 20
 features alarm_basic
 entrance 10.0 20.0 3.0
+interior sample_loft_room
 end
 
 property bungalow_03
@@ -356,6 +427,9 @@ garage 4
 storage 60
 features pool alarm_basic
 entrance 110.5 -240.0 4.5
+interior sample_bungalow_room
+zone outdoor 115.0 -235.0 4.5 8.0 2
+zone garage 104.0 -246.0 4.5 5.0 2
 end
 
 property villa_07
@@ -368,6 +442,9 @@ garage 12
 storage 120
 features pool alarm_pro garden
 entrance -300.0 410.0 55.0
+interior sample_villa_room
+zone outdoor -290.0 420.0 55.0 15.0 6
+zone garage -312.0 404.0 55.0 9.0 6
 end
 
 property penthouse_02
@@ -380,6 +457,7 @@ garage 6
 storage 80
 features helipad alarm_pro
 entrance 12.0 25.0 120.0
+interior sample_penthouse_room
 end
 
 property boat_05
@@ -392,6 +470,7 @@ garage 1
 storage 30
 features dock
 entrance 220.0 -80.0 0.5
+interior sample_houseboat_room
 end
 
 property fixer_09
@@ -403,6 +482,7 @@ condition 250
 garage 1
 storage 10
 entrance 130.0 -260.0 4.0
+interior sample_duplex_room
 end
 ";
 
@@ -490,6 +570,61 @@ stray 5
             "property Mixed_Case_1\ntype Loft\ndistrict Down\nprice 5\nentrance 0 0 0\nend\n",
         );
         assert_eq!(c.get("mixed_case_1").unwrap().district, "down");
+    }
+
+    #[test]
+    fn parking_zones_are_read_and_checked() {
+        let base = "property p\ntype villa\ndistrict d\nprice 5\nentrance 1 2 3\n";
+        let (c, notes) = parse(&format!(
+            "{base}zone outdoor 1.5 2 3 8 2\nzone GARAGE -4 5 6.25 3.5 1\ninterior made_up_room\nend\n"
+        ));
+        assert!(notes.is_empty(), "{notes:?}");
+        let p = c.get("p").unwrap();
+        assert_eq!(
+            p.zones,
+            vec![
+                ParkingZone {
+                    kind: ZoneKind::Outdoor,
+                    centre: [1.5, 2.0, 3.0],
+                    radius: 8.0,
+                    capacity: 2
+                },
+                ParkingZone {
+                    kind: ZoneKind::Garage,
+                    centre: [-4.0, 5.0, 6.25],
+                    radius: 3.5,
+                    capacity: 1
+                }
+            ]
+        );
+        assert!(p.offered());
+        let (c, notes) = parse(&format!("{base}end\n"));
+        assert!(notes.is_empty());
+        let p = c.get("p").unwrap();
+        assert!(p.zones.is_empty() && !p.offered(), "no zones, no interior");
+        for bad in [
+            "zone sky 0 0 0 5 1",
+            "zone outdoor 0 0 0 -5 1",
+            "zone outdoor 0 0 0 5 0",
+            "zone outdoor 0 0 0 5",
+            "zone garage 0 0 0 nan 1",
+            "zone garage 0 0 inf 5 1",
+            "zone",
+        ] {
+            let (c, notes) = parse(&format!("{base}{bad}\nend\n"));
+            assert!(
+                c.properties.is_empty() && !notes.is_empty(),
+                "{bad}: {notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_sample_property_has_an_interior_and_some_have_zones() {
+        let (c, _) = parse(SAMPLE);
+        assert!(c.properties.iter().all(Property::offered));
+        assert!(!c.get("bungalow_03").unwrap().zones.is_empty());
+        assert!(!c.get("villa_07").unwrap().zones.is_empty());
     }
 
     #[test]
