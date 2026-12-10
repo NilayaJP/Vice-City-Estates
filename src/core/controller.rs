@@ -1276,6 +1276,61 @@ pub mod tests {
         );
     }
 
+    /// The whole first round in one go: view, rent, park, miss three months with a warning each,
+    /// lose the lease in the fourth, the car comes to the door, the deposit is kept, and the
+    /// state file holds exactly what is in memory.
+    #[test]
+    fn first_round_flow() {
+        let dir = std::env::temp_dir().join(format!("estates-flow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("estates-state.txt");
+        let (mut c, mut h) = (controller(Some(path.clone())), FakeHost::new());
+        c.tick(&mut h);
+        let entrance = c.property("bungalow_03").unwrap().entrance;
+        h.position = entrance;
+        c.view(&mut h, "bungalow_03").unwrap();
+        assert_eq!(h.interior.as_deref(), Some("sample_bungalow_room"));
+        let money = h.money;
+        c.rent(&mut h, "bungalow_03").unwrap();
+        let lease = c.state.lease("bungalow_03").unwrap().clone();
+        assert_eq!(money - h.money, lease.deposit);
+        assert!(c.state.viewing.is_none());
+        // the player drives a car into the outdoor zone and goes back in
+        let zone = c.property("bungalow_03").unwrap().zones[0];
+        assert_eq!(zone.kind, crate::core::catalog::ZoneKind::Outdoor);
+        h.vehicles = vec![Tracked {
+            key: 42,
+            pos: [zone.centre[0] + 1.0, zone.centre[1], zone.centre[2]],
+        }];
+        h.position = [0.0; 3];
+        // the money runs out
+        h.refuse_charge = true;
+        let money = h.money;
+        for (i, m) in (6..=8).enumerate() {
+            h.date = GameDate::new(2026, m, 10).unwrap();
+            c.tick(&mut h);
+            let warnings = h.notes.iter().filter(|n| n.contains("Rent for")).count();
+            assert_eq!(warnings, i + 1, "one warning a month: {:?}", h.notes);
+            assert!(c.state.lease("bungalow_03").is_some());
+        }
+        h.date = GameDate::new(2026, 9, 10).unwrap();
+        c.tick(&mut h);
+        assert!(c.state.leases.is_empty(), "evicted in the fourth month");
+        assert_eq!(
+            (h.interior.as_deref(), h.position),
+            (None, entrance),
+            "put out at the door"
+        );
+        assert_eq!(h.vehicles[0].pos, entrance, "the car came to the door");
+        assert_eq!(h.money, money, "the deposit is kept, nothing credited");
+        assert!(h.notes.iter().any(|n| n.contains("You were evicted")));
+        // saved and read back identical
+        let again = controller(Some(path.clone()));
+        assert_eq!(again.state, c.state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_state_file_is_written_and_read_back() {
         let dir = std::env::temp_dir().join(format!("estates-controller-{}", std::process::id()));
