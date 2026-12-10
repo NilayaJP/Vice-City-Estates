@@ -369,6 +369,19 @@ pub fn dump_into(
     out.push(format!("TRK image base {:#x}, heap base {heap:#x}", l.base));
 
     // the handle table
+    // the first blocks are this thread's own array entries: what each holds at the table cells
+    for (i, &b) in tls_blocks.iter().take(48).enumerate() {
+        let cell = |off: usize| {
+            mem.u64(b + off)
+                .map_or("unreadable".to_owned(), |v| format!("{v:#x}"))
+        };
+        out.push(format!(
+            "TRK own block {i}: {b:#x} +8={} table cell={} next cell={}",
+            mem.u8(b + 8).map_or("-".to_owned(), |v| v.to_string()),
+            cell(l.g("TLS_H")),
+            cell(l.g("TLS_H") + 8)
+        ));
+    }
     let handles = find_handles(mem, l, tls_blocks);
     out.push(format!(
         "TRK {} thread-local block candidate(s), {} handle table(s)",
