@@ -368,7 +368,8 @@ impl fmt::Display for Problem {
 
 /// Checks a catalog file more strictly than loading does: every line the loader skips, plus
 /// what loads but cannot work (a doorless house without a door spot, usable without an
-/// interior, parking zones or interior bounds of two properties that overlap). Sorted by line.
+/// interior, two properties with the same interior, parking zones or interior bounds of two
+/// properties that overlap). Sorted by line.
 pub fn validate(text: &str) -> Vec<Problem> {
     let (catalog, mut problems, starts) = read(text);
     let props = &catalog.properties;
@@ -384,7 +385,15 @@ pub fn validate(text: &str) -> Vec<Problem> {
         if p.usable == Usable::Yes && p.interior.is_none() {
             say(format!("property {} is usable but has no interior", p.id));
         }
-        for q in &props[..i] {
+        for (j, q) in props[..i].iter().enumerate() {
+            if let (Some(a), Some(b)) = (&p.interior, &q.interior) {
+                if a == b {
+                    say(format!(
+                        "properties {} (line {}) and {} (line {line}) share the interior {a}",
+                        q.id, starts[j], p.id
+                    ));
+                }
+            }
             let zones_meet = p.zones.iter().any(|a| {
                 q.zones
                     .iter()
@@ -1155,6 +1164,20 @@ stray 5
                 "line 10: bounds of a and b overlap",
             ],
             "zones inside one property may overlap; boxes that only touch do not count"
+        );
+    }
+
+    #[test]
+    fn validate_reports_two_properties_with_the_same_interior() {
+        let text = format!(
+            "{}{}{}",
+            block("a", "interior room_one\n"),
+            block("b", "interior room_two\n"),
+            block("c", "interior room_one\n"),
+        );
+        assert_eq!(
+            lines(&validate(&text)),
+            vec!["line 15: properties a (line 1) and c (line 15) share the interior room_one"]
         );
     }
 

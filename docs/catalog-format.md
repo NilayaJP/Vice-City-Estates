@@ -52,6 +52,7 @@ Everything else shows "Not available" in the menu with the reason: not checked y
 - every line the mod would skip (unknown key, bad number, missing price, type or district, a block without `end`, an id listed twice),
 - `access teleport` without a `door` spot,
 - `usable yes` without an `interior`,
+- two properties with the same `interior`,
 - parking zones of two different properties that overlap (a car would count for both; zones of one property may overlap),
 - interior `bounds` of two properties that overlap (boxes that only touch are fine).
 
