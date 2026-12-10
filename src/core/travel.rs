@@ -201,11 +201,92 @@ mod flow {
         assert!(
             h.notes
                 .iter()
-                .any(|n| n.contains("$500 could not be given back")),
+                .any(|n| n.contains("$500 could not be given back yet")),
             "{:?}",
             h.notes
         );
-        assert_eq!(c.state, state, "no trip recorded");
+        assert_eq!(c.state.refund_pending, 500, "kept for later");
+        assert_eq!(c.state.last_travel, state.last_travel, "no trip recorded");
+    }
+
+    #[test]
+    fn a_refused_refund_is_paid_by_a_later_tick_exactly_once_and_survives_a_reload() {
+        let dir = std::env::temp_dir().join(format!("estates-refund-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("estates-state.txt");
+        let (two, mut h) = two_homes();
+        let mut c = controller(Some(path.clone()));
+        c.catalog = two.catalog.clone();
+        c.state = two.state.clone();
+        c.options.fast_travel_cost = 500;
+        c.tick(&mut h);
+        h.refuse_travel = true;
+        h.refuse_credit = true;
+        let money = h.money;
+        assert_eq!(
+            c.travel(&mut h, "villa_07"),
+            Err(TravelRefusal::GameRefused)
+        );
+        assert_eq!((h.money, c.state.refund_pending), (money - 500, 500));
+        // still refused: a tick keeps it and says nothing more
+        h.notes.clear();
+        c.tick(&mut h);
+        assert_eq!((h.money, c.state.refund_pending), (money - 500, 500));
+        assert!(h.notes.is_empty(), "{:?}", h.notes);
+        // a pending refund blocks no other money step: the safe, a purchase, the bills
+        h.refuse_credit = false;
+        h.refuse_travel = false;
+        let mut other = FakeHost {
+            refuse_credit: true,
+            position: h.position,
+            ..FakeHost::new()
+        };
+        c.buy(&mut other, "loft_01", Payment::Cash).unwrap();
+        other.position = c.property("loft_01").unwrap().entrance;
+        c.store_cash(&mut other, Some(100)).unwrap();
+        other.date = GameDate::new(2026, 6, 2).unwrap();
+        let before = other.money;
+        c.tick(&mut other);
+        assert!(other.money < before, "the bills were charged");
+        assert_eq!(c.state.refund_pending, 500);
+        // the pending refund is in the file
+        let mut again = controller(Some(path.clone()));
+        assert_eq!(again.state.refund_pending, 500);
+        again.catalog = c.catalog.clone();
+        // the game accepts: paid once, never again
+        let money = h.money;
+        again.tick(&mut h);
+        assert_eq!((h.money, again.state.refund_pending), (money + 500, 0));
+        assert!(h.notes.iter().any(|n| n.contains("$500 was paid back")));
+        again.tick(&mut h);
+        again.tick(&mut h);
+        assert_eq!(h.money, money + 500, "credited once");
+        assert_eq!(controller(Some(path.clone())).state.refund_pending, 0);
+        // two failed trips add up
+        c.state.refund_pending = 0;
+        c.options.fast_travel_cost = 500;
+        let mut stuck = FakeHost {
+            refuse_travel: true,
+            refuse_credit: true,
+            position: STREET,
+            ..FakeHost::new()
+        };
+        let _ = c.travel(&mut stuck, "villa_07");
+        let _ = c.travel(&mut stuck, "villa_07");
+        assert_eq!(c.state.refund_pending, 1_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn any_interior_the_game_reports_refuses_a_trip() {
+        let (mut c, mut h) = two_homes();
+        h.any_interior = true;
+        assert_eq!(c.travel(&mut h, "villa_07"), Err(TravelRefusal::Inside));
+        assert!(h.travels.is_empty());
+        assert!(h.notes.last().unwrap().contains("Go outside first"));
+        h.any_interior = false;
+        assert_eq!(c.travel(&mut h, "villa_07"), Ok(()));
     }
 
     #[test]

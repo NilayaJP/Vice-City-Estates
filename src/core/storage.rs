@@ -573,12 +573,14 @@ mod flow {
         let custody = c.state.custody.clone();
         h.refuse_give = true;
         h.refuse_credit = true;
+        h.notes.clear();
         assert_eq!(c.claim_custody(&mut h), Err(StorageRefusal::GameRefused));
         assert_eq!(
             c.state.custody, custody,
             "nothing handed over, nothing lost"
         );
-        assert!(h.notes.iter().any(|n| n.contains("Still in custody")));
+        assert_eq!(h.notes.len(), 1, "one message: {:?}", h.notes);
+        assert!(h.notes[0].contains("nothing changed"));
         // the pockets hold only one of the twenty stacks; the cash goes through
         h.refuse_give = false;
         h.refuse_credit = false;
@@ -641,13 +643,81 @@ mod flow {
     }
 
     #[test]
+    fn a_stash_custody_cannot_take_stays_and_the_player_is_told_once() {
+        let (mut c, mut h) = at_home();
+        c.store_item(&mut h, "item_a", 3).unwrap();
+        c.state.custody.cash = MAX_CUSTODY_CASH;
+        c.store_cash(&mut h, Some(10)).unwrap();
+        h.notes.clear();
+        c.sell(&mut h, "loft_01").unwrap();
+        assert_eq!(stash(&c, "loft_01").count("item_a"), 3, "not lost");
+        assert_eq!(c.state.custody.cash, MAX_CUSTODY_CASH);
+        let told = |h: &FakeHost| {
+            h.notes
+                .iter()
+                .filter(|n| n.contains("do not fit into custody"))
+                .count()
+        };
+        assert_eq!(told(&h), 1, "{:?}", h.notes);
+        c.tick(&mut h);
+        c.tick(&mut h);
+        assert_eq!(told(&h), 1, "only once");
+        // room again: the next sweep moves it
+        c.state.custody.cash = 0;
+        c.tick(&mut h);
+        assert!(c.state.stashes.is_empty());
+        assert_eq!(c.state.custody.count("item_a"), 3);
+    }
+
+    #[test]
+    fn a_storage_change_the_game_did_not_save_is_reported_after_the_next_load() {
+        let dir = std::env::temp_dir().join(format!("estates-gsp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("estates-state.txt");
+        let mut c = controller(Some(path.clone()));
+        let mut h = FakeHost::new();
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        at_door(&c, &mut h, "loft_01");
+        h.inventory = vec![("item_a".into(), 4)];
+        c.store_item(&mut h, "item_a", 1).unwrap();
+        assert!(!c.state.game_save_pending, "the game saved");
+        h.refuse_save = true;
+        c.store_item(&mut h, "item_a", 1).unwrap();
+        assert!(c.state.game_save_pending);
+        let mut again = controller(Some(path.clone()));
+        let mut h2 = FakeHost::new();
+        again.flush_startup_notices(&mut h2);
+        assert!(
+            h2.notes
+                .iter()
+                .any(|n| n.contains("may not be in the game save")),
+            "{:?}",
+            h2.notes
+        );
+        assert!(!again.state.game_save_pending, "told once");
+        again.tick(&mut h2); // saves the state without the marker
+        let mut third = controller(Some(path.clone()));
+        let mut h3 = FakeHost::new();
+        third.flush_startup_notices(&mut h3);
+        assert!(h3.notes.is_empty(), "{:?}", h3.notes);
+        // a later confirmed save clears the marker
+        h.refuse_save = false;
+        c.store_item(&mut h, "item_a", 1).unwrap();
+        c.state.game_save_pending = true;
+        c.store_cash(&mut h, Some(5)).unwrap();
+        assert!(!c.state.game_save_pending);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_frozen_mod_stores_nothing() {
         let (mut c, mut h) = at_home();
         let dir = std::env::temp_dir().join(format!("estates-frozen-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("estates-state.txt");
-        let newer = crate::core::persist::to_text(&c.state).replace("vce-state 3", "vce-state 9");
+        let newer = crate::core::persist::to_text(&c.state).replace("vce-state 4", "vce-state 9");
         std::fs::write(&path, &newer).unwrap();
         let mut frozen = controller(Some(path.clone()));
         assert!(frozen.is_frozen());

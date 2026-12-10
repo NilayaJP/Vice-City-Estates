@@ -80,6 +80,10 @@ pub trait Host {
     fn in_vehicle(&self) -> bool {
         false
     }
+    /// The player is inside any interior (also one the catalog does not know).
+    fn in_any_interior(&self) -> bool {
+        false
+    }
 }
 
 /// How close the player must be to a property's entrance to use it.
@@ -99,6 +103,8 @@ pub struct Controller {
     payout_pending: Vec<String>,
     /// The player was told that leaving an interrupted viewing failed.
     restore_warned: bool,
+    /// Lost homes whose goods custody could not take; told once each.
+    custody_full_warned: Vec<String>,
 }
 
 impl Controller {
@@ -133,6 +139,12 @@ impl Controller {
             }
             Some(Loaded::Fresh) | None => State::new(seed, &catalog),
         };
+        let mut state = state;
+        if state.game_save_pending {
+            // told once; the next save of the mod's state forgets the marker
+            notices.push(Msg::StorageNotInGameSave);
+            state.game_save_pending = false;
+        }
         Controller {
             catalog,
             options,
@@ -144,6 +156,7 @@ impl Controller {
             notices,
             payout_pending: Vec::new(),
             restore_warned: false,
+            custody_full_warned: Vec::new(),
         }
     }
 
@@ -174,7 +187,18 @@ impl Controller {
 
     fn after_money_change(&mut self, host: &mut dyn Host) {
         self.save_state();
-        let _ = host.autosave();
+        if host.autosave() && self.state.game_save_pending {
+            // the confirmed save holds the earlier storage change too
+            self.state.game_save_pending = false;
+            self.save_state();
+        }
+    }
+
+    /// After a stash, safe or custody change: the marker is saved first, so a game save that is
+    /// refused (or a crash before it) is reported after the next load.
+    fn after_storage_change(&mut self, host: &mut dyn Host) {
+        self.state.game_save_pending = true;
+        self.after_money_change(host);
     }
 
     pub fn property(&self, id: &str) -> Option<&Property> {
@@ -695,7 +719,7 @@ impl Controller {
                 .as_deref()
                 .is_some_and(|i| host.player_in_interior(i))
         });
-        if inside {
+        if inside || host.in_any_interior() {
             return Err(TravelRefusal::Inside);
         }
         let now = host.clock().map(|c| c.minute_index());
@@ -727,6 +751,13 @@ impl Controller {
         }
         if !host.travel_to(door) {
             if fare > 0 && !host.credit(fare) {
+                // kept and retried by every tick, so the fare is never lost
+                self.state.refund_pending = self
+                    .state
+                    .refund_pending
+                    .saturating_add(fare)
+                    .min(persist::MAX_REFUND_PENDING);
+                self.save_state();
                 self.say(host, Msg::TravelRefundFailed { amount: fare });
             }
             self.say(host, Msg::TravelRefused(TravelRefusal::GameRefused));
@@ -825,13 +856,30 @@ impl Controller {
         ok
     }
 
+    /// Credits a fast-travel fare whose refund the game refused earlier; silent until it works.
+    fn retry_refund(&mut self, host: &mut dyn Host) {
+        let amount = self.state.refund_pending;
+        if amount > 0 && host.credit(amount) {
+            self.state.refund_pending = 0;
+            self.say(host, Msg::TravelRefunded { amount });
+            self.save_state();
+        }
+    }
+
     /// Moves the stashes of homes the player no longer holds into custody and says so. Returns
     /// true if anything moved.
     fn sweep_to_custody(&mut self, host: &mut dyn Host) -> bool {
-        let moved = self.state.sweep_to_custody();
+        let (moved, refused) = self.state.sweep_to_custody();
         for id in &moved {
             let name = self.name(id);
             self.say(host, Msg::GoodsInCustody { name });
+        }
+        for id in refused {
+            if !self.custody_full_warned.contains(&id) {
+                let name = self.name(&id);
+                self.say(host, Msg::CustodyFull { name });
+                self.custody_full_warned.push(id);
+            }
         }
         !moved.is_empty()
     }
@@ -894,7 +942,7 @@ impl Controller {
             .with_stash(&id, |g| storage::commit_store_item(g, item, count));
         let item = item.to_string();
         self.say(host, Msg::ItemStored { item, count });
-        self.after_money_change(host);
+        self.after_storage_change(host);
         Ok(())
     }
 
@@ -921,7 +969,7 @@ impl Controller {
             .with_stash(&id, |g| storage::commit_take_item(g, item, count));
         let item = item.to_string();
         self.say(host, Msg::ItemTaken { item, count });
-        self.after_money_change(host);
+        self.after_storage_change(host);
         Ok(())
     }
 
@@ -951,7 +999,7 @@ impl Controller {
         }
         self.state.with_stash(&id, |g| g.cash += amount);
         self.say(host, Msg::CashStored { amount });
-        self.after_money_change(host);
+        self.after_storage_change(host);
         Ok(amount)
     }
 
@@ -976,7 +1024,7 @@ impl Controller {
         }
         self.state.with_stash(&id, |g| g.cash -= amount);
         self.say(host, Msg::CashTaken { amount });
-        self.after_money_change(host);
+        self.after_storage_change(host);
         Ok(amount)
     }
 
@@ -1013,13 +1061,6 @@ impl Controller {
         let left = &self.state.custody;
         let (left_kinds, left_cash) = (left.items.len() as u32, left.cash);
         if kinds == 0 && cash == 0 {
-            self.say(
-                host,
-                Msg::CustodyLeft {
-                    kinds: left_kinds,
-                    cash: left_cash,
-                },
-            );
             return self.storage_refused(host, StorageRefusal::GameRefused);
         }
         self.say(host, Msg::CustodyClaimed { kinds, cash });
@@ -1032,7 +1073,7 @@ impl Controller {
                 },
             );
         }
-        self.after_money_change(host);
+        self.after_storage_change(host);
         Ok(())
     }
 
@@ -1041,6 +1082,7 @@ impl Controller {
         if self.frozen {
             return;
         }
+        self.retry_refund(host);
         let Some(today) = host.today() else { return };
         let mut changed = false;
         // forced sales prepared earlier whose payout did not go through yet
@@ -1213,6 +1255,7 @@ pub mod tests {
         pub vehicle: bool,
         /// `clock` reports nothing (the game cannot tell the time).
         pub no_clock: bool,
+        pub any_interior: bool,
     }
 
     impl FakeHost {
@@ -1247,6 +1290,7 @@ pub mod tests {
                 travels: Vec::new(),
                 vehicle: false,
                 no_clock: false,
+                any_interior: false,
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
                 minutes: 22 * 60,
@@ -1426,6 +1470,9 @@ pub mod tests {
         }
         fn in_vehicle(&self) -> bool {
             self.vehicle
+        }
+        fn in_any_interior(&self) -> bool {
+            self.any_interior
         }
     }
 
@@ -2440,7 +2487,7 @@ pub mod tests {
         assert!(h.notes[0].contains("damaged"), "{:?}", h.notes);
         assert!(broken.state.owned.is_empty());
         // a newer file freezes the mod and is never overwritten
-        let newer = persist::to_text(&again.state).replace("vce-state 3", "vce-state 9");
+        let newer = persist::to_text(&again.state).replace("vce-state 4", "vce-state 9");
         std::fs::write(&path, &newer).unwrap();
         let mut frozen = controller(Some(path.clone()));
         assert!(frozen.is_frozen());

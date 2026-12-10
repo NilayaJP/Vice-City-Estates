@@ -159,6 +159,16 @@ pub enum Msg {
     TravelRefundFailed {
         amount: i64,
     },
+    /// A fare kept after a failed trip was paid back.
+    TravelRefunded {
+        amount: i64,
+    },
+    /// The last storage change may be missing from the game save (shown after a load).
+    StorageNotInGameSave,
+    /// The goods of a lost home do not fit custody's limits; they stay where they are.
+    CustodyFull {
+        name: String,
+    },
     Saved,
     SaveFailed,
     NotAtAProperty,
@@ -283,8 +293,20 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
         ),
         Msg::TravelRefused(r) => travel_refusal(de, r),
         Msg::TravelRefundFailed { amount } => pick(
-            format!("The trip did not happen, and the fare of {} could not be given back.", money(*amount)),
-            format!("Die Reise hat nicht stattgefunden, und der Fahrpreis von {} konnte nicht zurückgegeben werden.", money(*amount)),
+            format!("The trip did not happen, and the fare of {} could not be given back yet; it is paid back as soon as the game allows.", money(*amount)),
+            format!("Die Reise hat nicht stattgefunden, und der Fahrpreis von {} konnte noch nicht zurückgegeben werden; er wird erstattet, sobald das Spiel es zulässt.", money(*amount)),
+        ),
+        Msg::TravelRefunded { amount } => pick(
+            format!("The fare of {} was paid back.", money(*amount)),
+            format!("Der Fahrpreis von {} wurde erstattet.", money(*amount)),
+        ),
+        Msg::StorageNotInGameSave => pick(
+            "Your last storage change may not be in the game save (the game did not confirm saving). Check your stash and pockets.".into(),
+            "Deine letzte Lager-Änderung ist vielleicht nicht im Spielstand (das Spiel hat das Speichern nicht bestätigt). Prüfe Lager und Taschen.".into(),
+        ),
+        Msg::CustodyFull { name } => pick(
+            format!("The goods stored at {name} do not fit into custody right now; they stay where they are and are tried again later."),
+            format!("Die in {name} gelagerten Sachen passen gerade nicht in die Verwahrung; sie bleiben, wo sie sind, und es wird später erneut versucht."),
         ),
         Msg::Saved => pick("Game saved.".into(), "Spiel gespeichert.".into()),
         Msg::SaveFailed => pick("Saving was not possible right now.".into(), "Speichern war gerade nicht möglich.".into()),
@@ -685,6 +707,9 @@ mod tests {
                 fare: 50,
             },
             Msg::TravelRefundFailed { amount: 50 },
+            Msg::TravelRefunded { amount: 50 },
+            Msg::StorageNotInGameSave,
+            Msg::CustodyFull { name: "A".into() },
             Msg::Saved,
             Msg::SaveFailed,
             Msg::NotAtAProperty,

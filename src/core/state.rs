@@ -77,6 +77,10 @@ pub struct State {
     pub custody: Goods,
     /// When the player last travelled between homes ([`super::calendar::Clock::minute_index`]).
     pub last_travel: Option<i64>,
+    /// A fast-travel fare the game took but did not give back yet; credited by the next tick.
+    pub refund_pending: i64,
+    /// A stash or safe change was recorded but the game did not confirm saving afterwards.
+    pub game_save_pending: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +248,8 @@ impl State {
             stashes: Vec::new(),
             custody: Goods::default(),
             last_travel: None,
+            refund_pending: 0,
+            game_save_pending: false,
         }
     }
 
@@ -295,20 +301,23 @@ impl State {
         }
     }
 
-    /// Moves the stashes of properties the player no longer holds into custody. Returns their
-    /// ids. A stash that custody cannot take (its limits) stays where it is, to try again later.
-    pub fn sweep_to_custody(&mut self) -> Vec<String> {
-        let mut moved = Vec::new();
-        let mut kept = Vec::new();
+    /// Moves the stashes of properties the player no longer holds into custody. Returns the ids
+    /// moved and the ids custody could not take (its limits); those stay where they are, to try
+    /// again later.
+    pub fn sweep_to_custody(&mut self) -> (Vec<String>, Vec<String>) {
+        let (mut moved, mut refused, mut kept) = (Vec::new(), Vec::new(), Vec::new());
         for s in std::mem::take(&mut self.stashes) {
-            if self.holds(&s.id) || !self.custody.absorb(&s.goods, MAX_CUSTODY_ENTRIES) {
+            if self.holds(&s.id) {
                 kept.push(s);
-            } else {
+            } else if self.custody.absorb(&s.goods, MAX_CUSTODY_ENTRIES) {
                 moved.push(s.id);
+            } else {
+                refused.push(s.id.clone());
+                kept.push(s);
             }
         }
         self.stashes = kept;
-        moved
+        (moved, refused)
     }
 
     pub fn owned(&self, id: &str) -> Option<&Owned> {

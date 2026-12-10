@@ -17,10 +17,12 @@ use super::storage::{self, Goods, Stash, MAX_STACK};
 /// 1: owned properties and history. 2: adds `lease` and `viewing` lines (a version 1 file loads
 /// as a state without leases and without a viewing). 3: adds `stash_cash`, `stash_item`,
 /// `custody_cash`, `custody_item` and `last_travel` lines (older files load with empty stashes
-/// and no trip). The version
-/// went up because a version 2 reader refuses lines it does not know: with the new number an
-/// older mod leaves the file alone instead of moving it aside.
-pub const VERSION: u32 = 3;
+/// and no trip). 4: adds `refund_pending` and `game_save_pending` lines. Each version went up
+/// because an older reader refuses lines it does not know: with the new number an older mod
+/// leaves the file alone instead of moving it aside.
+pub const VERSION: u32 = 4;
+/// The largest fast-travel refund kept for later.
+pub const MAX_REFUND_PENDING: i64 = 1_000_000_000;
 const HEADER: &str = "vce-state";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,6 +96,12 @@ pub fn to_text(state: &State) -> String {
     if let Some(t) = state.last_travel {
         out.push_str(&format!("last_travel {t}\n"));
     }
+    if state.refund_pending > 0 {
+        out.push_str(&format!("refund_pending {}\n", state.refund_pending));
+    }
+    if state.game_save_pending {
+        out.push_str("game_save_pending\n");
+    }
     let sum = fnv64(out.as_bytes());
     out.push_str(&format!("checksum {sum:016x}\n"));
     out
@@ -135,6 +143,8 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
         stashes: Vec::new(),
         custody: Goods::default(),
         last_travel: None,
+        refund_pending: 0,
+        game_save_pending: false,
     };
     let mut have_seed = false;
     let mut custody_cash_seen = false;
@@ -256,6 +266,13 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
             // like the viewing, a bad trip time is dropped: losing it only ends a cooldown
             ["last_travel", t] => state.last_travel = t.parse::<i64>().ok(),
             ["last_travel", ..] => {}
+            ["refund_pending", v] => {
+                state.refund_pending = num(v)
+                    .ok()
+                    .filter(|v| (1..=MAX_REFUND_PENDING).contains(v))
+                    .ok_or_else(|| bad("bad refund"))?;
+            }
+            ["game_save_pending"] => state.game_save_pending = true,
             _ => return Err(bad("unknown line")),
         }
     }
@@ -414,7 +431,7 @@ mod tests {
         let s = sample();
         let text = to_text(&s);
         assert!(
-            text.starts_with("vce-state 3\n")
+            text.starts_with("vce-state 4\n")
                 && text.lines().last().unwrap().starts_with("checksum ")
         );
         assert_eq!(from_text(&text).unwrap(), s);
@@ -589,6 +606,39 @@ mod tests {
     }
 
     #[test]
+    fn the_pending_refund_and_the_game_save_marker_survive_a_round_trip() {
+        let mut s = sample();
+        s.refund_pending = 500;
+        s.game_save_pending = true;
+        let text = to_text(&s);
+        assert!(
+            text.contains("\nrefund_pending 500\ngame_save_pending\n"),
+            "{text}"
+        );
+        assert_eq!(from_text(&text).unwrap(), s);
+        let plain = to_text(&sample());
+        assert!(!plain.contains("refund_pending") && !plain.contains("game_save_pending"));
+        for bad in [
+            "refund_pending 0",
+            "refund_pending -1",
+            "refund_pending x",
+            &format!("refund_pending {}", MAX_REFUND_PENDING + 1),
+            "game_save_pending yes",
+        ] {
+            let text = signed(&format!("vce-state 4\nseed 1\n{bad}\n"));
+            assert!(
+                matches!(from_text(&text), Err(LoadError::Bad { .. })),
+                "{bad}"
+            );
+        }
+        // a version 3 file loads without either
+        let v3 = signed("vce-state 3\nseed 1\nstash_cash p 5\nlast_travel 9\n");
+        let s = from_text(&v3).unwrap();
+        assert_eq!((s.refund_pending, s.game_save_pending), (0, false));
+        assert_eq!(s.last_travel, Some(9));
+    }
+
+    #[test]
     fn a_bad_trip_time_is_dropped_and_the_rest_loads() {
         for line in [
             "last_travel x",
@@ -647,8 +697,8 @@ mod tests {
             Err(LoadError::BadChecksum)
         );
         assert_eq!(
-            from_text(&text.replace("vce-state 3", "vce-state 4")),
-            Err(LoadError::Newer(4))
+            from_text(&text.replace("vce-state 4", "vce-state 5")),
+            Err(LoadError::Newer(5))
         );
         let cut = &text[..text.len() / 2];
         assert!(matches!(
@@ -729,7 +779,7 @@ mod tests {
     fn a_file_from_a_newer_mod_is_left_alone() {
         let d = dir("new");
         let path = d.join("estates-state.txt");
-        let text = to_text(&sample()).replace("vce-state 3", "vce-state 9");
+        let text = to_text(&sample()).replace("vce-state 4", "vce-state 9");
         std::fs::write(&path, &text).unwrap();
         assert_eq!(load(&path), Loaded::TooNew(9));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "untouched");
