@@ -38,7 +38,7 @@ Status: built by an agent while the owner was away (2026-12-11); every choice ma
 - Agent's call: the cost cap is $100,000,000 per level and the minimum $1, so every level is a real charge. The cost option is clamped again when used, so a hand-set value outside 10 to 300 cannot make upgrades free or huge.
 - Agent's call: storage and parking levels give totals (4/8/16, 2/4), not steps. Storage and parking cannot be bought where they would do nothing.
 - Agent's call: security takes a quarter of the damage off per level (level 3 leaves a quarter); the alarm upgrade lowers only the chance, the existing alarm features still also make a burglary milder.
-- Agent's call: comfort adds 1 percent of the catalog price per level to the value; a renter's comfort 1 has no effect (the menu says "no effect while renting"). It is offered because the task allows it.
+- Agent's call: comfort adds 1 percent of the catalog price per level to the value, but the whole upgrade bonus (half the spend plus comfort) never exceeds what was spent, so buying and selling upgrades cannot profit at any cost option (review fix); a renter's comfort 1 has no effect (the menu says "no effect while renting"). It is offered because the task allows it.
 - Agent's call: comfort 3 also lifts a `rest 0` house to rest level 1.
 - Agent's call: furnishing prices are the catalog's and are not scaled by `upgrade_cost_percent`; a `0` price is free (no charge). Furnishing spend does not add to the value. Renters may buy sets; they are lost with the lease.
 - Agent's call: buying a set also switches it on; `upgrades_enabled = off` stops buying and switching, but sets already on are still set up after a load.
@@ -49,7 +49,11 @@ Status: built by an agent while the owner was away (2026-12-11); every choice ma
 - Agent's call: the sale refuses a home in a pending forced sale (`InArrears`); a home in arrears but not yet in a forced sale can be sold.
 - Agent's call: after the sale a confirmed credit cannot be undone, so no pending queue is needed: every credit in this batch (sale, offer, lease refund) comes before the state changes, and a refused one changes nothing.
 - Agent's call: offers come in January and July of the game calendar, not six months after the last one; the offer opens on the 1st and its last day is the 30th (29 days later). A catch-up whose end is past that window makes no offer at all; one that ends inside it makes the offer. Only one offer is open at a time.
-- Agent's call: a clock that goes back to before the offer was made drops it without a message (an older game save was loaded); a clock that goes back makes no new offer because the billing month does not move back.
+- Agent's call (review fix): a clock that goes back keeps an open offer (an older game save was loaded); it is dropped only when its last day has passed or the home is no longer held. A clock that goes back makes no new offer because the billing month does not move back.
+- Review fix: with `offers_enabled = off` an offer already open cannot be accepted or seen; switched on again before its last day, it can.
+- Review fix: the sale value starts from the price the same options would ask (`price_percent`, progress markup, market index), then the condition factor; at condition 1000 and no fee, buying and selling at once returns exactly what was paid. The bank's forced sale uses the player's price level too.
+- Review fix: the state file is saved right after a sale or forced sale is committed and before the game is asked to move the player or cars, so a crash there cannot leave a sold home owned in the file.
+- Review fix: a home's set list (which can hold sets the catalog no longer names) takes at most `MAX_FURNISH_SETS`; a full list refuses another set. Sets the catalog dropped are not set up after a load or on arrival and give no notice; the state keeps them.
 - Agent's call: the agent's fee applies to an accepted offer too.
 
 ## Open points
