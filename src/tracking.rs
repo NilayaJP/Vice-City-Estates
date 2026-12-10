@@ -387,6 +387,28 @@ pub fn dump_into(
             cell(l.g("TLS_H") + 8)
         ));
     }
+    // per block: the pointer-like words around the table cell, to see where the table really is
+    for (i, &b) in tls_blocks.iter().take(200).enumerate() {
+        let from = l.g("TLS_H").saturating_sub(0x80);
+        let Some(bytes) = mem.bytes(b + from, 0x180) else {
+            out.push(format!(
+                "TRK block {i} {b:#x}: unreadable around the table cell"
+            ));
+            continue;
+        };
+        let words: Vec<String> = bytes
+            .chunks_exact(8)
+            .enumerate()
+            .filter_map(|(k, w)| {
+                let v = u64::from_le_bytes(w.try_into().unwrap());
+                (plausible(v) && v > 0x1_0000).then(|| format!("{:+#x}={v:#x}", from + k * 8))
+            })
+            .take(8)
+            .collect();
+        if !words.is_empty() {
+            out.push(format!("TRK block {i} {b:#x}: {}", words.join(" ")));
+        }
+    }
     let handles = find_handles(mem, l, tls_blocks);
     out.push(format!(
         "TRK {} thread-local block candidate(s), {} handle table(s)",
