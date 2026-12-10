@@ -95,10 +95,27 @@ pub enum Refusal {
     NotRented,
     /// The property has no walkable interior and is not offered.
     NoInterior,
+    /// Not offered: nobody has checked yet whether the house is usable.
+    NotChecked,
+    /// Not offered: a visit found the house is not usable.
+    NotUsable,
+    /// Not offered: a doorless house without a spot to come back out to.
+    NoDoorSpot,
     /// The player must stand at the property's entrance.
     NotAtEntrance,
     /// The game could not move the player in or out right now.
     DoorFailed,
+}
+
+impl From<catalog::Unavailable> for Refusal {
+    fn from(u: catalog::Unavailable) -> Refusal {
+        match u {
+            catalog::Unavailable::NotChecked => Refusal::NotChecked,
+            catalog::Unavailable::NotUsable => Refusal::NotUsable,
+            catalog::Unavailable::NoInterior => Refusal::NoInterior,
+            catalog::Unavailable::NoDoorSpot => Refusal::NoDoorSpot,
+        }
+    }
 }
 
 /// How a purchase is paid.
@@ -235,9 +252,7 @@ impl State {
     /// The player holds the property, owned or leased: refused if so.
     fn check_free(&self, catalog: &Catalog, id: &str) -> Result<(), Refusal> {
         let p = catalog.get(id).ok_or(Refusal::UnknownProperty)?;
-        if !p.offered() {
-            return Err(Refusal::NoInterior);
-        }
+        p.availability().map_err(Refusal::from)?;
         if self.owned(id).is_some() {
             return Err(Refusal::AlreadyOwned);
         }
@@ -1220,6 +1235,31 @@ mod tests {
             s.prepare_buy(&c, &o, "loft_01", 0, Payment::Cash, i64::MAX),
             Err(Refusal::NoInterior)
         );
+    }
+
+    #[test]
+    fn a_property_not_checked_unusable_or_without_a_way_out_is_not_offered() {
+        let (_, o, s) = world();
+        for (replacement, refusal) in [
+            ("", Refusal::NotChecked),
+            ("usable no\n", Refusal::NotUsable),
+            ("usable yes\naccess teleport\n", Refusal::NoDoorSpot),
+        ] {
+            let text = catalog::SAMPLE.replacen(
+                "interior sample_loft_room\nusable yes\n",
+                &format!("interior sample_loft_room\n{replacement}"),
+                1,
+            );
+            let c = catalog::parse(&text).0;
+            assert_eq!(
+                s.prepare_rent(&c, &o, "loft_01", 0, i64::MAX),
+                Err(refusal.clone())
+            );
+            assert_eq!(
+                s.prepare_buy(&c, &o, "loft_01", 0, Payment::Cash, i64::MAX),
+                Err(refusal)
+            );
+        }
     }
 
     #[test]

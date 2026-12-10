@@ -279,6 +279,18 @@ fn refusal(de: bool, r: &Refusal) -> String {
             "Not available: this property cannot be entered.".into(),
             "Nicht verfügbar: diese Immobilie kann man nicht betreten.".into(),
         ),
+        Refusal::NotChecked => pick(
+            "Not available: this house has not been checked yet.".into(),
+            "Nicht verfügbar: dieses Haus wurde noch nicht geprüft.".into(),
+        ),
+        Refusal::NotUsable => pick(
+            "Not available: this house cannot be lived in.".into(),
+            "Nicht verfügbar: in diesem Haus kann man nicht wohnen.".into(),
+        ),
+        Refusal::NoDoorSpot => pick(
+            "Not available: there is no safe way back out of this house yet.".into(),
+            "Nicht verfügbar: aus diesem Haus gibt es noch keinen sicheren Weg hinaus.".into(),
+        ),
         Refusal::NotAtEntrance => pick(
             "Stand at the entrance of the property first.".into(),
             "Stell dich zuerst an den Eingang der Immobilie.".into(),
@@ -450,6 +462,9 @@ mod tests {
             AlreadyRented,
             NotRented,
             NoInterior,
+            NotChecked,
+            NotUsable,
+            NoDoorSpot,
             NotAtEntrance,
             DoorFailed,
             DownPaymentTooLow { minimum: 1 },

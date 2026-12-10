@@ -17,8 +17,19 @@
 //! entrance 100.0 200.0 5.0  # where the player buys and enters
 //! interior some_interior    # the game interior behind the door (without one: not offered)
 //! zone outdoor 105.0 210.0 5.0 8.0 2   # parking: outdoor|garage x y z radius capacity
+//! usable yes                # yes, no, unclear (default): checked on a supervised visit
+//! access door               # door (default): walk in; teleport: the host moves the player
+//! door 101.0 201.0 5.0      # a safe outdoor spot in front of the house (needed for teleport)
+//! bounds 90 190 0 110 215 12   # min x y z, max x y z of the interior
+//! note free text, ignored by the mod
 //! end
 //! ```
+//!
+//! A property is offered only when it is `usable yes`, has an `interior`, and either is entered
+//! through a real door or has a `door` spot. Files from before these keys still load; their
+//! properties read "not checked yet" until they are marked usable. `docs/catalog-format.md`
+//! describes every key for the owner. This file needs nothing outside `std`, so the checker in
+//! `examples/catalog_check.rs` can include it on its own.
 
 use std::collections::HashMap;
 
@@ -74,6 +85,15 @@ pub struct Property {
     pub interior: Option<String>,
     /// Where the player's cars count as parked at this property.
     pub zones: Vec<ParkingZone>,
+    /// What a supervised visit found.
+    pub usable: Usable,
+    pub access: Access,
+    /// A safe outdoor spot in front of the house.
+    pub door: Option<[f32; 3]>,
+    /// The box the interior fills, so the host can tell which property the player is in.
+    pub bounds: Option<Bounds>,
+    /// The owner's own remark; the rules ignore it.
+    pub note: Option<String>,
 }
 
 impl Property {
@@ -81,9 +101,102 @@ impl Property {
         self.features.iter().any(|f| f == feature)
     }
 
-    /// Only properties with a walkable interior are offered for viewing, buying and renting.
+    /// Why the property is not offered, if it is not. Offered means: usable, an interior, and
+    /// either a real door or a door spot to come back out to.
+    pub fn availability(&self) -> Result<(), Unavailable> {
+        match self.usable {
+            Usable::Unclear => return Err(Unavailable::NotChecked),
+            Usable::No => return Err(Unavailable::NotUsable),
+            Usable::Yes => {}
+        }
+        if self.interior.is_none() {
+            return Err(Unavailable::NoInterior);
+        }
+        if self.access == Access::Teleport && self.door.is_none() {
+            return Err(Unavailable::NoDoorSpot);
+        }
+        Ok(())
+    }
+
+    /// Only these properties can be viewed, bought and rented.
     pub fn offered(&self) -> bool {
-        self.interior.is_some()
+        self.availability().is_ok()
+    }
+
+    /// Where a player who is put outside goes: the door spot if there is one, else the entrance.
+    pub fn outside(&self) -> [f32; 3] {
+        self.door.unwrap_or(self.entrance)
+    }
+}
+
+/// What a supervised visit found out about the house.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Usable {
+    Yes,
+    No,
+    #[default]
+    Unclear,
+}
+
+impl Usable {
+    pub fn parse(text: &str) -> Option<Usable> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "yes" => Some(Usable::Yes),
+            "no" => Some(Usable::No),
+            "unclear" => Some(Usable::Unclear),
+            _ => None,
+        }
+    }
+}
+
+/// How the player gets in and out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    /// A real door: the player walks in, the interior is found by its bounds.
+    #[default]
+    Door,
+    /// No usable door: the host moves the player in, and back out to the door spot.
+    Teleport,
+}
+
+impl Access {
+    pub fn parse(text: &str) -> Option<Access> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "door" => Some(Access::Door),
+            "teleport" => Some(Access::Teleport),
+            _ => None,
+        }
+    }
+}
+
+/// Why a property is not offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// `usable` is not set or `unclear`.
+    NotChecked,
+    /// `usable no`.
+    NotUsable,
+    NoInterior,
+    /// Doorless (`access teleport`) without a spot to come back out to.
+    NoDoorSpot,
+}
+
+/// An axis-aligned box, `min` to `max` (inclusive).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounds {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+impl Bounds {
+    /// False for a position with NaN in it.
+    pub fn contains(&self, p: [f32; 3]) -> bool {
+        (0..3).all(|i| p[i] >= self.min[i] && p[i] <= self.max[i])
+    }
+
+    /// True when the two boxes share more than a face.
+    pub fn overlaps(&self, o: &Bounds) -> bool {
+        (0..3).all(|i| self.min[i] < o.max[i] && o.min[i] < self.max[i])
     }
 }
 
@@ -277,7 +390,42 @@ struct Draft {
     entrance: Option<[f32; 3]>,
     interior: Option<String>,
     zones: Vec<ParkingZone>,
+    usable: Usable,
+    access: Access,
+    door: Option<[f32; 3]>,
+    bounds: Option<Bounds>,
+    note: Option<String>,
     broken: bool,
+}
+
+/// Exactly `N` finite numbers.
+fn numbers<const N: usize>(value: &str, usage: &str) -> Result<[f32; N], String> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    if words.len() != N {
+        return Err(usage.to_string());
+    }
+    let mut out = [0.0f32; N];
+    for (slot, w) in out.iter_mut().zip(&words) {
+        *slot = w
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| usage.to_string())?;
+    }
+    Ok(out)
+}
+
+/// `MINX MINY MINZ MAXX MAXY MAXZ`, each minimum at most its maximum.
+fn parse_bounds(value: &str) -> Result<Bounds, String> {
+    let v: [f32; 6] = numbers(value, "bounds needs min x y z and max x y z")?;
+    let b = Bounds {
+        min: [v[0], v[1], v[2]],
+        max: [v[3], v[4], v[5]],
+    };
+    if (0..3).any(|i| b.min[i] > b.max[i]) {
+        return Err("bounds minimum is above the maximum".into());
+    }
+    Ok(b)
 }
 
 /// `outdoor|garage X Y Z RADIUS CAPACITY`: finite numbers, a radius above 0, a capacity of 1 or
@@ -357,20 +505,20 @@ impl Draft {
                     .map(str::to_ascii_lowercase)
                     .collect()
             }
-            "entrance" => {
-                let f: Vec<f32> = value
-                    .split_whitespace()
-                    .filter_map(|w| w.parse().ok())
-                    .collect();
-                match f.as_slice() {
-                    [x, y, z] if value.split_whitespace().count() == 3 => {
-                        self.entrance = Some([*x, *y, *z])
-                    }
-                    _ => return Err("entrance needs x y z".into()),
-                }
-            }
+            "entrance" => self.entrance = Some(numbers(value, "entrance needs x y z")?),
             "interior" => self.interior = Some(value.to_string()).filter(|v| !v.is_empty()),
             "zone" => self.zones.push(parse_zone(value)?),
+            "usable" => {
+                self.usable = Usable::parse(value)
+                    .ok_or_else(|| format!("usable is yes, no or unclear, not {value}"))?
+            }
+            "access" => {
+                self.access = Access::parse(value)
+                    .ok_or_else(|| format!("access is door or teleport, not {value}"))?
+            }
+            "door" => self.door = Some(numbers(value, "door needs x y z")?),
+            "bounds" => self.bounds = Some(parse_bounds(value)?),
+            "note" => self.note = Some(value.to_string()).filter(|v| !v.is_empty()),
             other => return Err(format!("unknown key {other}")),
         }
         Ok(())
@@ -397,6 +545,11 @@ impl Draft {
             entrance: self.entrance.ok_or_else(|| need("entrance"))?,
             interior: self.interior,
             zones: self.zones,
+            usable: self.usable,
+            access: self.access,
+            door: self.door,
+            bounds: self.bounds,
+            note: self.note,
             id,
         })
     }
@@ -415,6 +568,7 @@ storage 20
 features alarm_basic
 entrance 10.0 20.0 3.0
 interior sample_loft_room
+usable yes
 end
 
 property bungalow_03
@@ -428,6 +582,7 @@ storage 60
 features pool alarm_basic
 entrance 110.5 -240.0 4.5
 interior sample_bungalow_room
+usable yes
 zone outdoor 115.0 -235.0 4.5 8.0 2
 zone garage 104.0 -246.0 4.5 5.0 2
 end
@@ -443,6 +598,9 @@ storage 120
 features pool alarm_pro garden
 entrance -300.0 410.0 55.0
 interior sample_villa_room
+usable yes
+bounds -320.0 400.0 50.0 -280.0 440.0 70.0
+note a made-up sample
 zone outdoor -290.0 420.0 55.0 15.0 6
 zone garage -312.0 404.0 55.0 9.0 6
 end
@@ -458,6 +616,9 @@ storage 80
 features helipad alarm_pro
 entrance 12.0 25.0 120.0
 interior sample_penthouse_room
+usable yes
+access teleport
+door 14.0 27.0 3.0
 end
 
 property boat_05
@@ -471,6 +632,7 @@ storage 30
 features dock
 entrance 220.0 -80.0 0.5
 interior sample_houseboat_room
+usable yes
 end
 
 property fixer_09
@@ -483,6 +645,7 @@ garage 1
 storage 10
 entrance 130.0 -260.0 4.0
 interior sample_duplex_room
+usable yes
 end
 ";
 
@@ -576,7 +739,7 @@ stray 5
     fn parking_zones_are_read_and_checked() {
         let base = "property p\ntype villa\ndistrict d\nprice 5\nentrance 1 2 3\n";
         let (c, notes) = parse(&format!(
-            "{base}zone outdoor 1.5 2 3 8 2\nzone GARAGE -4 5 6.25 3.5 1\ninterior made_up_room\nend\n"
+            "{base}zone outdoor 1.5 2 3 8 2\nzone GARAGE -4 5 6.25 3.5 1\ninterior made_up_room\nusable yes\nend\n"
         ));
         assert!(notes.is_empty(), "{notes:?}");
         let p = c.get("p").unwrap();
@@ -625,6 +788,87 @@ stray 5
         assert!(c.properties.iter().all(Property::offered));
         assert!(!c.get("bungalow_03").unwrap().zones.is_empty());
         assert!(!c.get("villa_07").unwrap().zones.is_empty());
+    }
+
+    const BASE: &str = "property p\ntype villa\ndistrict d\nprice 5\nentrance 1 2 3\n";
+
+    fn one(extra: &str) -> Result<Property, Vec<String>> {
+        let (c, notes) = parse(&format!("{BASE}{extra}end\n"));
+        c.get("p").cloned().ok_or(notes)
+    }
+
+    #[test]
+    fn the_visit_keys_are_read() {
+        let p = one("interior 0a1b2c\nusable yes\naccess teleport\ndoor 4 5.5 -6\nbounds -1 -2 -3 1 2 3\nnote dusty # a comment\n")
+            .unwrap();
+        assert_eq!(
+            (p.usable, p.access, p.door),
+            (Usable::Yes, Access::Teleport, Some([4.0, 5.5, -6.0]))
+        );
+        assert_eq!(
+            p.bounds,
+            Some(Bounds {
+                min: [-1.0, -2.0, -3.0],
+                max: [1.0, 2.0, 3.0]
+            })
+        );
+        assert_eq!(p.note.as_deref(), Some("dusty"));
+        assert_eq!(p.outside(), [4.0, 5.5, -6.0], "the door spot");
+        assert!(p.offered());
+        let p = one("usable NO\naccess Door\n").unwrap();
+        assert_eq!((p.usable, p.access), (Usable::No, Access::Door));
+        assert_eq!(p.outside(), [1.0, 2.0, 3.0], "no spot: the entrance");
+    }
+
+    #[test]
+    fn an_old_file_still_loads_and_its_houses_read_not_checked() {
+        let p = one("interior some_room\nzone outdoor 1 2 3 4 1\n").unwrap();
+        assert_eq!(
+            (p.usable, p.access, p.door, p.bounds, p.note.as_deref()),
+            (Usable::Unclear, Access::Door, None, None, None)
+        );
+        assert_eq!(p.availability(), Err(Unavailable::NotChecked));
+        assert!(!p.offered());
+    }
+
+    #[test]
+    fn offered_needs_usable_an_interior_and_a_way_out() {
+        let why = |extra: &str| one(extra).unwrap().availability();
+        assert_eq!(why("interior r\nusable yes\n"), Ok(()), "a real door");
+        assert_eq!(
+            why("interior r\nusable unclear\n"),
+            Err(Unavailable::NotChecked)
+        );
+        assert_eq!(why("interior r\nusable no\n"), Err(Unavailable::NotUsable));
+        assert_eq!(why("usable yes\n"), Err(Unavailable::NoInterior));
+        assert_eq!(
+            why("interior r\nusable yes\naccess teleport\n"),
+            Err(Unavailable::NoDoorSpot)
+        );
+        assert_eq!(
+            why("interior r\nusable yes\naccess teleport\ndoor 0 0 0\n"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn bad_visit_keys_drop_the_property() {
+        for bad in [
+            "usable maybe",
+            "access window",
+            "door 1 2",
+            "door 1 2 nan",
+            "door 1 2 3 4",
+            "bounds 0 0 0 1 1",
+            "bounds 0 0 0 1 1 inf",
+            "bounds 2 0 0 1 1 1",
+            "bounds 0 0 5 1 1 1",
+            "entrance 1 2 NaN",
+            "entrance inf 2 3",
+        ] {
+            assert!(one(&format!("{bad}\n")).is_err(), "{bad}");
+        }
+        assert!(one("bounds 0 0 0 0 0 0\n").is_ok(), "a flat box is allowed");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The menu as data: pages of selectable lines, driven by four keys (up, down, select, back).
 //! Whatever draws it (an overlay, the game's own UI) only has to show a [`Screen`] and pass keys.
 
-use super::catalog::{self, ZoneKind};
+use super::catalog::{self, Unavailable, ZoneKind};
 use super::controller::{Controller, Host};
 use super::economy;
 use super::parking;
@@ -219,12 +219,19 @@ impl Menu {
                         ),
                         Next::Info,
                     ));
-                    if !c.property(&id).is_some_and(|p| p.offered()) {
+                    let why = c.property(&id).map(|p| p.availability());
+                    if let Some(Err(why)) = why {
+                        let (en, de) = match why {
+                            Unavailable::NotChecked => ("not checked yet", "noch nicht geprüft"),
+                            Unavailable::NotUsable => ("not usable", "nicht bewohnbar"),
+                            Unavailable::NoInterior => ("no interior", "kein Innenraum"),
+                            Unavailable::NoDoorSpot => ("no spot outside", "kein Platz draußen"),
+                        };
                         items.push((
                             tr(
                                 l,
-                                "Not available (no interior)",
-                                "Nicht verfügbar (kein Innenraum)",
+                                &format!("Not available ({en})"),
+                                &format!("Nicht verfügbar ({de})"),
                             ),
                             Next::Info,
                         ));
@@ -762,6 +769,29 @@ mod tests {
             !s.contains("View inside") && !s.contains("Buy with cash"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn the_listing_says_why_a_house_is_not_available() {
+        for (replacement, reason) in [
+            ("", "Not available (not checked yet)"),
+            ("usable no\n", "Not available (not usable)"),
+            (
+                "usable yes\naccess teleport\n",
+                "Not available (no spot outside)",
+            ),
+        ] {
+            let (mut c, mut h, mut m) = (controller(None), FakeHost::new(), Menu::default());
+            let text = catalog::SAMPLE.replace(
+                "interior sample_loft_room\nusable yes\n",
+                &format!("interior sample_loft_room\n{replacement}"),
+            );
+            c.catalog = catalog::parse(&text).0;
+            select(&mut m, &mut c, &mut h, "Properties for sale");
+            select(&mut m, &mut c, &mut h, "Downtown Loft");
+            let s = texts(&m.screen(&c, &mut h)).join("|");
+            assert!(s.contains(reason) && !s.contains("View inside"), "{s}");
+        }
     }
 
     #[test]

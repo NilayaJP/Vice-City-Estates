@@ -279,6 +279,7 @@ impl Controller {
                 return Err(Refusal::NothingToDo);
             }
             let p = self.catalog.get(id).ok_or(Refusal::UnknownProperty)?;
+            p.availability().map_err(Refusal::from)?;
             let interior = p.interior.clone().ok_or(Refusal::NoInterior)?;
             let door = host
                 .player_position()
@@ -437,7 +438,7 @@ impl Controller {
         if let Some(p) = self.catalog.get(id).cloned() {
             if let Some(interior) = &p.interior {
                 if host.player_in_interior(interior) {
-                    let _ = host.leave_interior(p.entrance);
+                    let _ = host.leave_interior(p.outside());
                 }
             }
             if !p.zones.is_empty() {
@@ -1159,6 +1160,38 @@ pub mod tests {
         assert_eq!(c.view(&mut h, "villa_07"), Err(Refusal::DoorFailed));
         assert!(c.state.viewing.is_none() && h.interior.is_none());
         assert!(!c.leave_view(&mut h), "nothing to leave");
+    }
+
+    #[test]
+    fn an_unchecked_house_cannot_be_viewed() {
+        let mut c = controller(None);
+        let text = catalog::SAMPLE.replace(
+            "interior sample_villa_room\nusable yes\n",
+            "interior sample_villa_room\n",
+        );
+        c.catalog = catalog::parse(&text).0;
+        let mut h = FakeHost::new();
+        at_door(&c, &mut h, "villa_07");
+        assert_eq!(c.view(&mut h, "villa_07"), Err(Refusal::NotChecked));
+        assert!(c.state.viewing.is_none() && h.interior.is_none());
+        assert!(h.notes.last().unwrap().contains("not been checked"));
+    }
+
+    #[test]
+    fn eviction_puts_the_player_at_the_door_spot_of_a_doorless_house() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.tick(&mut h);
+        c.rent(&mut h, "penthouse_02").unwrap();
+        h.interior = Some("sample_penthouse_room".into());
+        h.refuse_charge = true;
+        for m in 6..=9 {
+            h.date = GameDate::new(2026, m, 10).unwrap();
+            c.tick(&mut h);
+        }
+        assert!(c.state.lease("penthouse_02").is_none(), "evicted");
+        let p = c.property("penthouse_02").unwrap();
+        assert_eq!(h.position, p.door.unwrap());
+        assert_ne!(h.position, p.entrance);
     }
 
     #[test]
