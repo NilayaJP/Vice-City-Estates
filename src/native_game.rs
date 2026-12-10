@@ -251,6 +251,12 @@ pub fn on_frame() {
     }
     if let Some((plan, layout)) = &mut active.run5 {
         plan.step(&scripts::RealMem, layout, action5, &mut out);
+        for to in plan.take_teleports() {
+            match &mut active.run4 {
+                Some((p4, _)) => p4.go(&mut active.game, to, now, &mut out),
+                None => out.push("TELEPORT not available: run4 is not enabled".into()),
+            }
+        }
     }
     match &mut active.purse {
         Some(purse) => active.money.step(purse.as_mut(), money, now, &mut out),

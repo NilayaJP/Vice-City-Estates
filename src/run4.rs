@@ -135,6 +135,8 @@ const BIAS_MAX: f32 = 3.0;
 #[derive(Default)]
 pub struct Plan {
     mark: Option<Mark>,
+    /// Where the player stood before the first teleport the query channel asked for.
+    home: Option<Mark>,
     tele: Option<Tele>,
     heading: Option<HeadingRun>,
     /// Added to the target height when moving (learned from the first teleport).
@@ -172,6 +174,41 @@ impl Plan {
         }
         self.drive_teleport(game, now, out);
         self.drive_heading(game, now, out);
+    }
+
+    /// A teleport asked for from outside: `Some(position)` goes there (the first time the spot the
+    /// player stood on is kept), `None` goes back to that spot. Does nothing while one is running.
+    pub fn go(
+        &mut self,
+        game: &mut dyn Game,
+        to: Option<[f32; 3]>,
+        now: u64,
+        out: &mut Vec<String>,
+    ) {
+        if self.tele.is_some() {
+            out.push("TELEPORT busy: the last one is still running, ask again".into());
+            return;
+        }
+        match to {
+            Some(pos) => {
+                if self.home.is_none() {
+                    self.do_mark(game, out);
+                    self.home = self.mark;
+                    if self.home.is_none() {
+                        return;
+                    }
+                }
+                self.mark = Some(Mark { pos, rot: None });
+            }
+            None => match self.home {
+                Some(h) => self.mark = Some(h),
+                None => {
+                    out.push("TELEPORT back: no first spot was kept yet".into());
+                    return;
+                }
+            },
+        }
+        self.do_back(game, now, out);
     }
 
     fn do_mark(&mut self, game: &mut dyn Game, out: &mut Vec<String>) {
@@ -849,6 +886,58 @@ mod tests {
             lines.iter().any(|l| l.contains("TELEPORT final position")),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn go_keeps_the_first_spot_and_goes_back_to_it() {
+        let (mut plan, mut game) = (Plan::new(), Fake::new());
+        game.positions.insert(22, [100.0, 200.0, 5.0]);
+        game.positions.insert(11, [100.0, 200.0, 5.0]);
+        let mut now = 1000;
+        let mut lines = Vec::new();
+        plan.go(&mut game, Some([-784.0, 1134.0, 2.0]), now, &mut lines);
+        assert!(lines.iter().any(|l| l.starts_with("MARK ")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("TELEPORT start") && l.contains("(-784.0, 1134.0, 2.0)")),
+            "{lines:?}"
+        );
+        // a second ask while the first runs is refused
+        let mut again = Vec::new();
+        plan.go(&mut game, Some([1.0, 2.0, 3.0]), now, &mut again);
+        assert!(again[0].contains("busy"), "{again:?}");
+        while plan.is_busy() {
+            now += 100;
+            lines.extend(run(&mut plan, &mut game, None, now));
+            assert!(now < 20_000);
+        }
+        assert_eq!(game.set_to, Some([-784.0, 1134.0, 2.0]));
+        // back: the first spot, not the last target
+        let mut back = Vec::new();
+        plan.go(&mut game, None, now, &mut back);
+        assert!(
+            back.iter()
+                .any(|l| l.contains("TELEPORT start") && l.contains("(100.0, 200.0, 5.0)")),
+            "{back:?}"
+        );
+        // a second tp keeps the first spot
+        while plan.is_busy() {
+            now += 100;
+            run(&mut plan, &mut game, None, now);
+            assert!(now < 40_000);
+        }
+        let mut more = Vec::new();
+        plan.go(&mut game, Some([7.0, 8.0, 9.0]), now, &mut more);
+        assert!(!more.iter().any(|l| l.starts_with("MARK ")), "{more:?}");
+    }
+
+    #[test]
+    fn going_back_without_a_first_spot_says_so() {
+        let (mut plan, mut game) = (Plan::new(), Fake::new());
+        let mut out = Vec::new();
+        plan.go(&mut game, None, 0, &mut out);
+        assert!(out[0].contains("no first spot"), "{out:?}");
     }
 
     #[test]

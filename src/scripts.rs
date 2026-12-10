@@ -339,6 +339,11 @@ impl Plan {
         self
     }
 
+    /// Teleports the query channel asked for since the last call.
+    pub fn take_teleports(&mut self) -> Vec<Option<[f32; 3]>> {
+        std::mem::take(&mut self.query.teleports)
+    }
+
     pub fn step(
         &mut self,
         mem: &dyn Mem,

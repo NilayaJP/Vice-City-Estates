@@ -22,7 +22,10 @@
 //!   statics); `class HASH ID`: a class record of a program; `self ADDR`: the vehicle-tracking
 //!   object at ADDR with its lists; `findself HASH ID`: look for the object of that class
 //! - `ui`, `veh`, `trk`, `snap`, `dirs`, `prg`: the dumps of NumPad 6, 7, 9, 2, 3, 8
-//! - `interiors [FROM]`: every used slot of the interior pool (name key, position, state, bounds)
+//! - `interiors [FROM [COUNT]]`: used slots of the interior pool (name key, position, state, bounds)
+//! - `tp X Y Z`: move the player there (decimal metres; keeps the world loaded, waits for ground,
+//!   gives up after 10 s without moving); the first `tp` remembers where the player was
+//! - `tpback`: the same way back to that spot
 //! - `note TEXT`: a marker line
 
 use crate::scripts::{Layout, Mem};
@@ -133,6 +136,8 @@ pub struct Query {
     announced: bool,
     /// Dumps asked for by name (`ui`, `veh`, `trk` ...); the owner of the query runs them.
     pub requests: Vec<String>,
+    /// Teleports asked for: `Some(position)` to go there, `None` to go back to the first spot.
+    pub teleports: Vec<Option<[f32; 3]>>,
     #[cfg(test)]
     pub regions: Option<Vec<(usize, usize)>>,
 }
@@ -294,6 +299,7 @@ fn interiors(
     base: usize,
     t: Option<&TrkLayout>,
     from: usize,
+    count: Option<usize>,
     n: usize,
     out: &mut Vec<String>,
 ) {
@@ -330,7 +336,8 @@ fn interiors(
     let mut lines = 0usize;
     let mut skipped_free = 0usize;
     let mut skipped_unnamed = 0usize;
-    for i in from..cap as usize {
+    let end = count.map_or(cap as usize, |c| (from + c).min(cap as usize));
+    for i in from..end {
         let Some(word) = mem.u32(flags + i * 4) else {
             out.push(format!(
                 "Q{n} slot {i}: the flags are not readable, stopped"
@@ -455,6 +462,7 @@ impl Query {
             search: None,
             announced: false,
             requests: Vec::new(),
+            teleports: Vec::new(),
             #[cfg(test)]
             regions: None,
         }
@@ -739,7 +747,21 @@ impl Query {
                     }
                 }
             }
-            "interiors" => interiors(mem, base, t, arg(1).unwrap_or(0), n, out),
+            "interiors" => interiors(mem, base, t, arg(1).unwrap_or(0), arg(2), n, out),
+            "tp" => {
+                let f = |i: usize| words.get(i).and_then(|w| w.parse::<f32>().ok()).filter(|v| v.is_finite() && v.abs() < 20_000.0);
+                match (f(1), f(2), f(3)) {
+                    (Some(x), Some(y), Some(z)) => {
+                        self.teleports.push(Some([x, y, z]));
+                        out.push(format!("Q{n} teleport to {x:.1} {y:.1} {z:.1} asked for"));
+                    }
+                    _ => out.push(format!("Q{n} bad arguments (tp X Y Z in metres): {line}")),
+                }
+            }
+            "tpback" => {
+                self.teleports.push(None);
+                out.push(format!("Q{n} teleport back to the first spot asked for"));
+            }
             "self" => match arg(1) {
                 Some(a) => self_dump(mem, t, a, n, out),
                 None => bad(out),
@@ -1065,6 +1087,27 @@ mod tests {
     }
 
     #[test]
+    fn tp_and_tpback_are_queued_and_bad_numbers_are_refused() {
+        let (mut q, path) = query();
+        let m = Fake::default();
+        let mut out = Vec::new();
+        for _ in 0..11 {
+            q.step(&m, 0x1_0000_0000, &Layout::default(), None, &mut out);
+        }
+        std::fs::write(
+            &path,
+            "tp -784.5 1134 2.0\ntp 1 2\ntp nan 0 0\ntp 99999 0 0\ntpback\n",
+        )
+        .unwrap();
+        for _ in 0..40 {
+            q.step(&m, 0x1_0000_0000, &Layout::default(), None, &mut out);
+        }
+        assert_eq!(q.teleports, vec![Some([-784.5, 1134.0, 2.0]), None]);
+        let text = out.join("\n");
+        assert_eq!(text.matches("bad arguments (tp X Y Z").count(), 3, "{text}");
+    }
+
+    #[test]
     fn missing_entries_are_named_and_dumps_are_requested_by_name() {
         let (m, sl, _) = script_world();
         let (mut q, path) = query();
@@ -1138,7 +1181,7 @@ mod tests {
         }
         let t = TrkLayout::from_map_optional(&map, base);
         let mut out = Vec::new();
-        interiors(&m, base, Some(&t), 0, 7, &mut out);
+        interiors(&m, base, Some(&t), 0, None, 7, &mut out);
         let text = out.join("\n");
         assert!(text.contains("capacity 4 live 2"), "{text}");
         assert!(
@@ -1157,10 +1200,10 @@ mod tests {
         );
         // an unset header and missing entries are said, not guessed
         let mut out = Vec::new();
-        interiors(&Fake::default(), base, Some(&t), 0, 8, &mut out);
+        interiors(&Fake::default(), base, Some(&t), 0, None, 8, &mut out);
         assert!(out[0].contains("header is not set yet"), "{out:?}");
         let mut out = Vec::new();
-        interiors(&m, base, None, 0, 9, &mut out);
+        interiors(&m, base, None, 0, None, 9, &mut out);
         assert!(out[0].contains("[layout] entries missing"), "{out:?}");
     }
 }
