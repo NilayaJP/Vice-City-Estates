@@ -1,5 +1,6 @@
 //! Every sentence the mod shows, in English and German.
 
+use super::calendar::GameDate;
 use super::rest::RestRefusal;
 use super::skip::SkipRefusal;
 use super::state::Refusal;
@@ -171,6 +172,20 @@ pub enum Msg {
         name: String,
     },
     UpgradeRefused(UpgradeRefusal),
+    /// A buyer offers this much for a home, open until `until`.
+    OfferMade {
+        name: String,
+        price: i64,
+        until: GameDate,
+    },
+    /// The offer was not taken in time.
+    OfferLapsed {
+        name: String,
+    },
+    /// The home is sold but the game could not put the player outside.
+    SoldStillInside {
+        name: String,
+    },
     /// An upgrade level was fitted.
     LevelFitted {
         name: String,
@@ -335,6 +350,21 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
             format!("Die in {name} gelagerten Sachen passen gerade nicht in die Verwahrung; sie bleiben, wo sie sind, und es wird später erneut versucht."),
         ),
         Msg::UpgradeRefused(r) => upgrade_refusal(de, r),
+        Msg::OfferMade { name, price, until } => {
+            let date = format!("{}-{:02}-{:02}", until.year, until.month, until.day);
+            pick(
+                format!("A buyer offers {} for {name}. Accept it on the Sell page until {date}.", money(*price)),
+                format!("Ein Käufer bietet {} für {name}. Annehmen auf der Seite Verkaufen bis {date}.", money(*price)),
+            )
+        }
+        Msg::OfferLapsed { name } => pick(
+            format!("The buyer's offer for {name} has lapsed."),
+            format!("Das Kaufangebot für {name} ist verfallen."),
+        ),
+        Msg::SoldStillInside { name } => pick(
+            format!("{name} is sold, but the game could not take you outside right now. Leave on foot."),
+            format!("{name} ist verkauft, aber das Spiel konnte dich gerade nicht nach draußen bringen. Geh zu Fuß hinaus."),
+        ),
         Msg::LevelFitted { name, kind, level } => {
             let label = kind_label(lang, *kind);
             pick(format!("{name}: {label} level {level} fitted."), format!("{name}: {label} Stufe {level} eingebaut."))
@@ -452,6 +482,18 @@ fn refusal(de: bool, r: &Refusal) -> String {
         Refusal::DoorFailed => pick(
             "Going in or out is not possible right now.".into(),
             "Hinein- oder Hinausgehen ist gerade nicht möglich.".into(),
+        ),
+        Refusal::WhileViewing => pick(
+            "Not during a viewing.".into(),
+            "Nicht während einer Besichtigung.".into(),
+        ),
+        Refusal::NotCalm => pick(
+            "Not now: you are wanted or in a fight.".into(),
+            "Jetzt nicht: du wirst gesucht oder bist in einem Kampf.".into(),
+        ),
+        Refusal::NoOffer => pick(
+            "No buyer's offer is open for it.".into(),
+            "Dafür liegt kein Kaufangebot vor.".into(),
         ),
     }
 }
@@ -892,6 +934,13 @@ mod tests {
                 active: false,
             },
             Msg::FurnishingNotSetUp { name: "A".into() },
+            Msg::OfferMade {
+                name: "A".into(),
+                price: 5,
+                until: GameDate::new(2027, 1, 30).unwrap(),
+            },
+            Msg::OfferLapsed { name: "A".into() },
+            Msg::SoldStillInside { name: "A".into() },
             Msg::Saved,
             Msg::SaveFailed,
             Msg::NotAtAProperty,
@@ -945,6 +994,9 @@ mod tests {
             NoDoorSpot,
             NotAtEntrance,
             DoorFailed,
+            WhileViewing,
+            NotCalm,
+            NoOffer,
             DownPaymentTooLow { minimum: 1 },
         ] {
             assert!(!refusal(false, &r).is_empty() && !refusal(true, &r).is_empty());

@@ -11,6 +11,7 @@ use super::catalog::{self, MAX_SAFE_LIMIT, MAX_STORAGE_SLOTS};
 use super::economy::Loan;
 use super::fnv64;
 use super::market::Market;
+use super::offers;
 use super::state::{Lease, MonthSummary, Owned, State, Viewing};
 use super::storage::{self, Goods, Stash, MAX_STACK};
 use super::upgrades::{self, Improvements, Kind};
@@ -19,7 +20,7 @@ use super::upgrades::{self, Improvements, Kind};
 /// as a state without leases and without a viewing). 3: adds `stash_cash`, `stash_item`,
 /// `custody_cash`, `custody_item` and `last_travel` lines (older files load with empty stashes
 /// and no trip). 4: adds `refund_pending` and `game_save_pending` lines. 5: adds `upgrade` and
-/// `furnish` lines (older files load without upgrade levels or furnishing). Each version went up
+/// `furnish` lines (older files load without upgrade levels or furnishing) and the `offer` line. Each version went up
 /// because an older reader refuses lines it does not know: with the new number an older mod
 /// leaves the file alone instead of moving it aside.
 pub const VERSION: u32 = 5;
@@ -106,6 +107,9 @@ pub fn to_text(state: &State) -> String {
     if state.game_save_pending {
         out.push_str("game_save_pending\n");
     }
+    if let Some(o) = &state.offer {
+        out.push_str(&format!("offer {} {} {}\n", o.id, o.price, o.expires));
+    }
     for i in &state.improvements {
         if !i.levels.is_zero() || i.spent > 0 {
             let levels: Vec<String> = Kind::ALL
@@ -168,6 +172,7 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
         refund_pending: 0,
         game_save_pending: false,
         improvements: Vec::new(),
+        offer: None,
     };
     let mut have_seed = false;
     let mut upgrade_lines: Vec<String> = Vec::new();
@@ -297,6 +302,21 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
                     .ok_or_else(|| bad("bad refund"))?;
             }
             ["game_save_pending"] => state.game_save_pending = true,
+            // like the viewing, a bad offer is dropped: losing it only loses a buyer's offer
+            ["offer", id, price, expires] => {
+                let price = price
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|p| (1..=offers::MAX_PRICE).contains(p));
+                if let (Some(price), Ok(expires)) = (price, expires.parse::<i64>()) {
+                    state.offer = Some(offers::Offer {
+                        id: (*id).to_string(),
+                        price,
+                        expires,
+                    });
+                }
+            }
+            ["offer", ..] => {}
             ["upgrade", id, alarm, security, comfort, store, parking, spent] => {
                 if upgrade_lines.iter().any(|x| x == id) {
                     return Err(bad("upgrade twice"));
@@ -832,6 +852,34 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_offer_survives_a_round_trip_and_a_bad_one_is_dropped() {
+        let mut s = sample();
+        s.offer = Some(offers::Offer {
+            id: "loft_01".into(),
+            price: 400_000,
+            expires: 20_500,
+        });
+        let text = to_text(&s);
+        assert!(text.contains("\noffer loft_01 400000 20500\n"), "{text}");
+        assert_eq!(from_text(&text).unwrap(), s);
+        assert!(!to_text(&sample()).contains("offer"));
+        for line in [
+            "offer loft_01 0 5",
+            "offer loft_01 -1 5",
+            "offer loft_01 x 5",
+            "offer loft_01 5 x",
+            "offer loft_01 99999999999999999999 5",
+            &format!("offer loft_01 {} 5", offers::MAX_PRICE + 1),
+            "offer loft_01 5",
+            "offer",
+        ] {
+            let text = signed(&format!("vce-state 5\nseed 1\n{line}\nlast_month 5\n"));
+            let s = from_text(&text).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+            assert_eq!((s.offer, s.last_month), (None, Some(5)), "{line}");
+        }
     }
 
     #[test]

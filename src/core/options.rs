@@ -18,6 +18,8 @@
 //! fast_travel_cooldown_minutes = 0   # game minutes between two trips, 0 to 1440
 //! upgrades_enabled = on    # upgrades and furnishing at your homes
 //! upgrade_cost_percent = 100   # upgrade prices, 10 to 300 percent
+//! broker_fee_percent = 3  # the agent's cut when you sell, 0 to 10 percent
+//! offers_enabled = off     # buyers make offers for your homes twice a game year
 //! language = en            # en or de
 //! ```
 
@@ -116,7 +118,14 @@ pub struct Options {
     pub upgrades_enabled: bool,
     /// Upgrade prices in per cent, within [`super::upgrades::COST_PERCENT_RANGE`].
     pub upgrade_cost_percent: u32,
+    /// The agent's cut when the player sells, 0 to [`MAX_BROKER_FEE_PERCENT`].
+    pub broker_fee_percent: u32,
+    /// Buyer offers every six game months (see `offers`).
+    pub offers_enabled: bool,
 }
+
+/// The highest agent's cut the options may set.
+pub const MAX_BROKER_FEE_PERCENT: u32 = 10;
 
 /// The highest fare the options may set.
 pub const MAX_TRAVEL_COST: i64 = 10_000;
@@ -147,6 +156,8 @@ impl Default for Options {
             fast_travel_cooldown_minutes: 0,
             upgrades_enabled: true,
             upgrade_cost_percent: 100,
+            broker_fee_percent: 3,
+            offers_enabled: false,
         }
     }
 }
@@ -233,6 +244,14 @@ pub fn parse(text: &str) -> (Options, Vec<String>) {
                     o.upgrade_cost_percent = v
                 }
                 _ => bad(&mut notes),
+            },
+            "broker_fee_percent" => match value.parse::<u32>() {
+                Ok(v) if v <= MAX_BROKER_FEE_PERCENT => o.broker_fee_percent = v,
+                _ => bad(&mut notes),
+            },
+            "offers_enabled" => match switch(value) {
+                Some(v) => o.offers_enabled = v,
+                None => bad(&mut notes),
             },
             // `max_skip_hours` is the first name of this option, still read
             "rest_max_hours" | "max_skip_hours" => match value.parse::<u32>() {
@@ -393,6 +412,21 @@ mod tests {
         );
         assert_eq!(o, Options::default());
         assert_eq!(notes.len(), 5, "{notes:?}");
+    }
+
+    #[test]
+    fn sale_options_have_defaults_and_limits() {
+        let d = Options::default();
+        assert_eq!((d.broker_fee_percent, d.offers_enabled), (3, false));
+        let (o, notes) = parse("broker_fee_percent = 0\noffers_enabled = on\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((o.broker_fee_percent, o.offers_enabled), (0, true));
+        assert_eq!(parse("broker_fee_percent = 10\n").0.broker_fee_percent, 10);
+        let (o, notes) = parse(
+            "broker_fee_percent = 11\nbroker_fee_percent = -1\nbroker_fee_percent = 2.5\noffers_enabled = often\n",
+        );
+        assert_eq!(o, Options::default());
+        assert_eq!(notes.len(), 4, "{notes:?}");
     }
 
     #[test]

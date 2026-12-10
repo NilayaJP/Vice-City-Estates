@@ -10,6 +10,7 @@ use super::calendar::GameDate;
 use super::catalog::{self, Catalog, Property};
 use super::economy::{self, Loan, RunningCosts};
 use super::market::Market;
+use super::offers::Offer;
 use super::options::Options;
 use super::storage::{Capacity, Goods, Stash, MAX_CUSTODY_ENTRIES};
 use super::upgrades::{self, Improvements, Kind, UpgradeRefusal};
@@ -18,6 +19,8 @@ use super::upgrades::{self, Improvements, Kind, UpgradeRefusal};
 pub const HISTORY_MONTHS: usize = 36;
 /// The most months a single `advance` catches up (a long skip must not freeze the game).
 pub const MAX_CATCH_UP: i64 = 24;
+/// No home is worth more than this, whatever the catalog, the market and the upgrades say.
+pub const MAX_VALUE: i64 = 10_000_000_000_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owned {
@@ -84,6 +87,8 @@ pub struct State {
     pub game_save_pending: bool,
     /// Upgrade levels and furnishing of held homes (only non-empty ones are kept).
     pub improvements: Vec<Improvements>,
+    /// A buyer's offer for an owned home, open until its last day.
+    pub offer: Option<Offer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +124,12 @@ pub enum Refusal {
     NotAtEntrance,
     /// The game could not move the player in or out right now.
     DoorFailed,
+    /// Not while a viewing is open.
+    WhileViewing,
+    /// Not while the player is wanted or fighting.
+    NotCalm,
+    /// No buyer's offer is open for that home.
+    NoOffer,
 }
 
 impl From<catalog::Unavailable> for Refusal {
@@ -156,7 +167,7 @@ pub struct Purchase {
     pub condition: u32,
 }
 
-/// A checked sale: credit `net` (charge if negative), then `commit_sell`.
+/// A checked sale: credit `net` (never negative), then `commit_sell`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sale {
     pub id: String,
@@ -264,6 +275,7 @@ impl State {
             refund_pending: 0,
             game_save_pending: false,
             improvements: Vec::new(),
+            offer: None,
         }
     }
 
@@ -692,35 +704,71 @@ impl State {
         self.leases.retain(|l| l.id != end.id);
     }
 
-    /// Checks a sale: what the property fetches, the agent's cut and the loan that is paid off.
-    pub fn prepare_sell(&self, catalog: &Catalog, id: &str) -> Result<Sale, Refusal> {
+    /// What an owned home is worth on the market today: the catalog price times the district's
+    /// market index, reduced for a poor condition, plus what old-style upgrades give back, half
+    /// of the money spent on upgrade levels and the comfort bonus. Never negative, at most
+    /// [`MAX_VALUE`].
+    pub fn market_value(&self, catalog: &Catalog, id: &str) -> Result<i64, Refusal> {
         let o = self.owned(id).ok_or(Refusal::NotOwned)?;
         let p = catalog.get(id).ok_or(Refusal::UnknownProperty)?;
-        let resale: i64 = o
+        let resale: i128 = o
             .upgrades
             .iter()
             .filter_map(|u| catalog::upgrade(u))
-            .map(|u| p.base_price * u.cost_per_mille / 1000 * u.resale_percent / 100)
+            .map(|u| {
+                i128::from(p.base_price) * i128::from(u.cost_per_mille) / 1000
+                    * i128::from(u.resale_percent)
+                    / 100
+            })
             .sum();
+        let resale = resale.clamp(0, i128::from(MAX_VALUE)) as i64;
         let value = economy::sale_value(
             p.base_price,
             self.market.get(&p.district),
             o.condition,
             resale,
         );
-        let fee = economy::broker_fee(value);
-        let payoff = o.loan.map_or(0, |l| l.left);
+        let bonus = self
+            .improvements(id)
+            .map_or(0, |i| upgrades::value_bonus(p.base_price, i));
+        Ok(value.saturating_add(bonus).clamp(0, MAX_VALUE))
+    }
+
+    /// Checks a sale at the standard agent's cut (the bank's forced sale uses this too).
+    pub fn prepare_sell(&self, catalog: &Catalog, id: &str) -> Result<Sale, Refusal> {
+        self.prepare_sale(catalog, id, economy::BROKER_PERCENT, None)
+    }
+
+    /// Checks a sale: what the property fetches (its market value, or `price` when a buyer's
+    /// offer is accepted), the agent's cut at `fee_percent` and the loan that is paid off. The
+    /// player receives the rest, never less than nothing; a larger loan is settled by the sale.
+    pub fn prepare_sale(
+        &self,
+        catalog: &Catalog,
+        id: &str,
+        fee_percent: i64,
+        price: Option<i64>,
+    ) -> Result<Sale, Refusal> {
+        let o = self.owned(id).ok_or(Refusal::NotOwned)?;
+        let value = match price {
+            Some(p) => p.clamp(0, MAX_VALUE),
+            None => self.market_value(catalog, id)?,
+        };
+        let fee = economy::broker_fee_at(value, fee_percent);
+        let payoff = o.loan.map_or(0, |l| l.left.max(0));
         Ok(Sale {
             id: id.to_string(),
             value,
             fee,
             payoff,
-            net: value - fee - payoff,
+            net: economy::sale_net(value, payoff, fee),
         })
     }
-
     pub fn commit_sell(&mut self, sale: &Sale) {
         self.owned.retain(|o| o.id != sale.id);
+        if self.offer.as_ref().is_some_and(|o| o.id == sale.id) {
+            self.offer = None;
+        }
     }
 
     pub fn prepare_upgrade(
@@ -935,6 +983,9 @@ impl State {
 
     pub fn commit_forced_sale(&mut self, id: &str) {
         self.owned.retain(|o| o.id != id);
+        if self.offer.as_ref().is_some_and(|o| o.id == id) {
+            self.offer = None;
+        }
     }
 
     /// What the bank pays an evicted owner: the sale value minus the loan and the agent's cut.

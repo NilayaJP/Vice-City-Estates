@@ -13,6 +13,7 @@ pub mod controller;
 pub mod economy;
 pub mod events;
 pub mod market;
+pub mod offers;
 pub mod menu;
 pub mod options;
 pub mod parking;

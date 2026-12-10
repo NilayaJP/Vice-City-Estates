@@ -126,14 +126,28 @@ impl Loan {
 /// What the property is worth on the market today, before the agent's cut: the catalog price with
 /// the district's index, reduced for a poor condition (0 to 1000: at 0 half the price), plus what
 /// the upgrades give back.
+/// Never negative and never above `i64::MAX` (counted in a wider type, then clamped).
 pub fn sale_value(base: i64, market_milli: i32, condition: u32, upgrades_resale: i64) -> i64 {
-    let by_market = base * i64::from(market_milli) / 1000;
-    let by_condition = by_market * (500 + i64::from(condition.min(1000)) / 2) / 1000;
-    by_condition + upgrades_resale
+    let by_market = i128::from(base) * i128::from(market_milli) / 1000;
+    let by_condition = by_market * (500 + i128::from(condition.min(1000)) / 2) / 1000;
+    (by_condition + i128::from(upgrades_resale)).clamp(0, i128::from(i64::MAX)) as i64
 }
 
+/// The agent's cut at the standard [`BROKER_PERCENT`].
 pub fn broker_fee(value: i64) -> i64 {
-    value * BROKER_PERCENT / 100
+    broker_fee_at(value, BROKER_PERCENT)
+}
+
+/// The agent's cut at `percent` (clamped to 0 to 100) of a value (none of a negative one).
+pub fn broker_fee_at(value: i64, percent: i64) -> i64 {
+    (i128::from(value.max(0)) * i128::from(percent.clamp(0, 100)) / 100) as i64
+}
+
+/// What the seller receives: the price minus the loan paid off and the agent's cut, never below
+/// zero (a loan larger than that is settled by the sale, like a forced sale).
+pub fn sale_net(price: i64, payoff: i64, fee: i64) -> i64 {
+    (i128::from(price) - i128::from(payoff.max(0)) - i128::from(fee.max(0)))
+        .clamp(0, i128::from(i64::MAX)) as i64
 }
 
 /// The monthly rent of a property that costs `price` today, utilities included, scaled by the
@@ -150,7 +164,7 @@ pub fn deposit(rent: i64) -> i64 {
 /// What an evicted owner receives from the forced sale: the sale value minus the loan that is
 /// paid off and the agent's cut, never below zero.
 pub fn eviction_payout(value: i64, debt: i64) -> i64 {
-    (value - debt.max(0) - broker_fee(value)).max(0)
+    sale_net(value, debt, broker_fee(value))
 }
 
 /// What it costs to bring a property back to perfect condition: 4 percent of the base price for

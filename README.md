@@ -17,8 +17,10 @@ Status: **early development.** The game-independent logic of the first round (vi
 
 - **Storage** (round 2). Every home you own or rent has a stash for items (slots by price, 999 per slot) and a safe for cash. Goods of a home you lose or give up are kept in custody until you claim them at any of your homes. Burglars only take the cash you carry. Limit: loading an older game save after storing something can leave stash and pockets out of step; the mod warns only when the game did not confirm saving.
 - **Fast travel** (round 2). From outside, travel to the door spot of any other home you own or rent; a fare and a cooldown on the game clock can be set in the options (both off by default).
+- **Upgrades and furnishing** (round 2). At a home: alarm, security, comfort, storage and parking upgrades in levels (renters only the first alarm and comfort level, lost with the lease), and furnishing sets named in the catalog that you buy and switch on and off. Never refunded.
+- **Value and selling** (round 2). A home is worth its market price plus half of what its upgrades cost. Sell standing at it, after a page that shows price, loan, agent's fee and what you get. Optional buyer offers twice a game year (off by default).
 
-Later rounds: save, furnishing, phone app.
+Later rounds: save, phone app.
 
 Design and plan: [`docs/superpowers/specs/2026-12-10-first-round-design.md`](docs/superpowers/specs/2026-12-10-first-round-design.md), [`docs/superpowers/plans/2026-12-10-first-round-logic.md`](docs/superpowers/plans/2026-12-10-first-round-logic.md). The long-term design document is in [`docs/Designdokument-de.md`](docs/Designdokument-de.md) (German).
 

@@ -6,10 +6,11 @@
 
 use std::path::PathBuf;
 
-use super::calendar::{Clock, GameDate};
+use super::calendar::{civil_from_days, days_from_civil, Clock, GameDate};
 use super::catalog::{self, Catalog, Property};
 use super::events::{self, Context, Event};
-use super::options::Options;
+use super::offers::{self, Offer};
+use super::options::{Options, MAX_BROKER_FEE_PERCENT};
 use super::parking::{self, Tracked};
 use super::persist::{self, Loaded};
 use super::rest::{self, RestRefusal, RestTarget};
@@ -278,51 +279,107 @@ impl Controller {
         Ok(())
     }
 
+    /// Sells an owned home the player stands at (inside, at its entrance or door spot), while
+    /// calm and not viewing, at its market value. See [`Controller::sale_quote`] for the numbers.
     pub fn sell(&mut self, host: &mut dyn Host, id: &str) -> Result<(), Refusal> {
+        self.sell_at(host, id, None)
+    }
+
+    /// Accepts the buyer's offer that is open today, on the same terms as a sale.
+    pub fn accept_offer(&mut self, host: &mut dyn Host) -> Result<(), Refusal> {
+        let today = host.today().map(days_from_civil);
+        let offer = self
+            .state
+            .offer
+            .clone()
+            .filter(|o| today.is_some_and(|t| o.open_on(t)));
+        match offer {
+            Some(o) => self.sell_at(host, &o.id, Some(o.price)),
+            None => {
+                self.refuse(host, Refusal::NoOffer);
+                Err(Refusal::NoOffer)
+            }
+        }
+    }
+
+    /// What selling `id` brings: its value (or `price`, an offer's), the loan paid off, the
+    /// agent's cut at the options' rate and what is left for the player (never negative).
+    pub fn sale_quote(&self, id: &str, price: Option<i64>) -> Result<Sale, Refusal> {
+        let fee = i64::from(self.options.broker_fee_percent.min(MAX_BROKER_FEE_PERCENT));
+        self.state.prepare_sale(&self.catalog, id, fee, price)
+    }
+
+    /// The buyer's offer for `id` that is open today, if any.
+    pub fn open_offer(&self, host: &mut dyn Host, id: &str) -> Option<Offer> {
+        let today = host.today().map(days_from_civil)?;
+        self.state
+            .offer
+            .clone()
+            .filter(|o| o.id == id && o.open_on(today) && self.state.owned(id).is_some())
+    }
+
+    fn check_sale(&self, host: &mut dyn Host, id: &str) -> Result<(), Refusal> {
+        if self.state.viewing.is_some() {
+            return Err(Refusal::WhileViewing);
+        }
+        if !host.calm() {
+            return Err(Refusal::NotCalm);
+        }
+        if self.state.owned(id).is_none() {
+            return Err(Refusal::NotOwned);
+        }
+        if self.state.in_forced_sale(id) {
+            return Err(Refusal::InArrears);
+        }
+        if !self.at_home(host, id) {
+            return Err(Refusal::NotAtEntrance);
+        }
+        Ok(())
+    }
+
+    /// The sale: checked, the game credits the net, only then the home is gone. A player inside
+    /// is put in front of the door (if that fails the sale still stands and the player is told),
+    /// cars in its zones are moved out and the stash goes to custody, as in an eviction.
+    fn sell_at(
+        &mut self,
+        host: &mut dyn Host,
+        id: &str,
+        price: Option<i64>,
+    ) -> Result<(), Refusal> {
         if self.frozen {
             return Ok(());
         }
-        let sale: Sale = match self.state.prepare_sell(&self.catalog, id) {
+        let checked = self
+            .check_sale(host, id)
+            .and_then(|()| self.sale_quote(id, price));
+        let sale: Sale = match checked {
             Ok(s) => s,
             Err(r) => {
                 self.refuse(host, r.clone());
                 return Err(r);
             }
         };
-        if sale.net < 0 {
-            let available = host.available_money();
-            if available < -sale.net {
-                let r = Refusal::NotEnoughMoney {
-                    needed: -sale.net,
-                    available,
-                };
-                self.refuse(host, r.clone());
-                return Err(r);
-            }
-        }
-        let paid = match sale.net {
-            n if n > 0 => host.credit(n),
-            n if n < 0 => host.charge(-n),
-            _ => true,
-        };
-        if !paid {
+        if sale.net > 0 && !host.credit(sale.net) {
             self.say(host, Msg::ChargeFailed);
             return Err(Refusal::NothingToDo);
         }
         let name = self.name(id);
         self.state.commit_sell(&sale);
+        let outside = self.put_outside(host, id);
         self.say(
             host,
             Msg::Sold {
-                name,
+                name: name.clone(),
                 net: sale.net,
             },
         );
+        if !outside {
+            self.say(host, Msg::SoldStillInside { name });
+        }
         self.sweep_to_custody(host);
         self.after_money_change(host);
         Ok(())
     }
-
     /// Buying or renting from inside ends the viewing; the player stays where they are.
     fn end_viewing_of(&mut self, id: &str) {
         if self.state.viewing.as_ref().is_some_and(|v| v.id == id) {
@@ -509,10 +566,23 @@ impl Controller {
     /// those the game cannot move stay where they are, with a notice.
     fn evict(&mut self, host: &mut dyn Host, id: &str, payout: Option<i64>) {
         let name = self.name(id);
+        self.put_outside(host, id);
+        match payout {
+            Some(payout) => self.say(host, Msg::ForcedSale { name, payout }),
+            None => self.say(host, Msg::Evicted { name }),
+        }
+    }
+
+    /// A player inside the property is put in front of the door; the player's cars in its parking
+    /// zones are moved to the entrance, and those the game cannot move stay, with a notice.
+    /// Returns false if the player is still inside.
+    fn put_outside(&mut self, host: &mut dyn Host, id: &str) -> bool {
+        let name = self.name(id);
+        let mut outside = true;
         if let Some(p) = self.catalog.get(id).cloned() {
             if let Some(interior) = &p.interior {
                 if host.player_in_interior(interior) {
-                    let _ = host.leave_interior(p.outside());
+                    outside = host.leave_interior(p.outside());
                 }
             }
             if !p.zones.is_empty() {
@@ -522,20 +592,11 @@ impl Controller {
                     .filter(|key| !host.move_vehicle(*key, p.entrance))
                     .count() as u32;
                 if left > 0 {
-                    self.say(
-                        host,
-                        Msg::CarsLeftBehind {
-                            name: name.clone(),
-                            count: left,
-                        },
-                    );
+                    self.say(host, Msg::CarsLeftBehind { name, count: left });
                 }
             }
         }
-        match payout {
-            Some(payout) => self.say(host, Msg::ForcedSale { name, payout }),
-            None => self.say(host, Msg::Evicted { name }),
-        }
+        outside
     }
 
     /// Credits the payout of a prepared forced sale, then records it and evicts. If the game
@@ -1295,7 +1356,7 @@ impl Controller {
             self.furnish_here = here;
         }
         let Some(today) = host.today() else { return };
-        let mut changed = false;
+        let mut changed = self.check_offer(host, days_from_civil(today));
         // forced sales prepared earlier whose payout did not go through yet
         let pending: Vec<String> = self
             .state
@@ -1353,12 +1414,60 @@ impl Controller {
             let now = today.month_index();
             for month in (from + 1).max(now - MAX_CATCH_UP + 1)..=now {
                 self.roll_events(host, month);
+                changed |= self.make_offer(host, month, days_from_civil(today));
             }
         }
         changed |= self.sweep_to_custody(host);
         if changed {
             self.save_state();
         }
+    }
+
+    /// Drops the offer when its home is gone or the bank is selling it, when it lapsed (the player
+    /// is told) or when the clock went back to before it was made. True if it was dropped.
+    fn check_offer(&mut self, host: &mut dyn Host, today: i64) -> bool {
+        let Some(o) = self.state.offer.clone() else {
+            return false;
+        };
+        let held = self.state.owned(&o.id).is_some() && !self.state.in_forced_sale(&o.id);
+        if held && o.open_on(today) {
+            return false;
+        }
+        self.state.offer = None;
+        if held && o.lapsed_on(today) {
+            let name = self.name(&o.id);
+            self.say(host, Msg::OfferLapsed { name });
+        }
+        true
+    }
+
+    /// In January and July (with offers switched on) a buyer offers for one owned home. An offer
+    /// a catch-up of months has already let lapse is not made at all. True if one was made.
+    fn make_offer(&mut self, host: &mut dyn Host, month: i64, today: i64) -> bool {
+        if !self.options.offers_enabled || !offers::is_offer_month(month) {
+            return false;
+        }
+        let homes: Vec<(String, i64)> = self
+            .state
+            .owned
+            .iter()
+            .filter(|o| !self.state.in_forced_sale(&o.id))
+            .filter_map(|o| {
+                let value = self.state.market_value(&self.catalog, &o.id).ok()?;
+                Some((o.id.clone(), value))
+            })
+            .collect();
+        let Some(offer) = offers::make(month, &homes).filter(|o| o.open_on(today)) else {
+            return false;
+        };
+        let (name, price, until) = (
+            self.name(&offer.id),
+            offer.price,
+            civil_from_days(offer.expires),
+        );
+        self.state.offer = Some(offer);
+        self.say(host, Msg::OfferMade { name, price, until });
+        true
     }
 
     fn roll_events(&mut self, host: &mut dyn Host, month: i64) {
@@ -1739,13 +1848,15 @@ pub mod tests {
     }
 
     #[test]
-    fn selling_credits_the_net_and_a_loan_can_make_it_negative() {
+    fn selling_credits_the_net_and_a_larger_loan_leaves_nothing() {
         let (mut c, mut h) = (controller(None), FakeHost::new());
         c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        h.position = c.property("loft_01").unwrap().entrance;
         let money = h.money;
         c.sell(&mut h, "loft_01").unwrap();
         assert!(h.money > money && c.state.owned.is_empty());
-        // financed with the smallest down payment: selling at once is a loss that must be covered
+        // financed with the smallest down payment: the loan is larger than the run-down house
+        // fetches, so the sale settles the loan and the player gets nothing (but pays nothing)
         c.buy(
             &mut h,
             "fixer_09",
@@ -1755,18 +1866,14 @@ pub mod tests {
             },
         )
         .unwrap();
-        let mut broke = FakeHost {
-            money: 0,
-            ..FakeHost::new()
-        };
-        assert!(matches!(
-            c.sell(&mut broke, "fixer_09"),
-            Err(Refusal::NotEnoughMoney { .. })
-        ));
-        assert!(c.state.owned("fixer_09").is_some(), "still owned");
+        h.position = c.property("fixer_09").unwrap().entrance;
+        let q = c.sale_quote("fixer_09", None).unwrap();
+        assert!(q.payoff + q.fee > q.value, "{q:?}");
+        assert_eq!(q.net, 0);
         let money = h.money;
         c.sell(&mut h, "fixer_09").unwrap();
-        assert!(h.money < money, "the shortfall was charged");
+        assert_eq!(h.money, money, "nothing credited, nothing charged");
+        assert!(c.state.owned.is_empty(), "the loan went with the house");
     }
 
     #[test]

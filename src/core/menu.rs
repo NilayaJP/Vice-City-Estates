@@ -30,6 +30,8 @@ pub enum Page {
     Upgrades(String),
     /// The furnishing sets of a held home: price, or switched on or off.
     Furnishing(String),
+    /// Confirming a sale: value, loan payoff, agent's cut, net; and an open buyer offer.
+    Sell(String),
     Statement,
     /// Inside a property during a viewing: buy, rent or leave.
     Viewing(String),
@@ -55,6 +57,7 @@ enum Next {
     BuyCash(String),
     BuyFinanced(String),
     Sell(String),
+    AcceptOffer,
     Renovate(String),
     Level(String, UpgradeKind),
     BuySet(String, String),
@@ -317,6 +320,76 @@ fn upgrade_lines(items: &mut Vec<(String, Next)>, c: &Controller, id: &str, l: L
             }
         };
         items.push(line);
+    }
+}
+
+/// The numbers of a sale (value, loan, agent, net) and the lines to sell now or accept an open
+/// offer.
+fn sale_lines(
+    items: &mut Vec<(String, Next)>,
+    c: &Controller,
+    host: &mut dyn Host,
+    id: &str,
+    l: Lang,
+) {
+    let Ok(s) = c.sale_quote(id, None) else {
+        items.push((
+            tr(l, "You do not own it", "Sie gehört dir nicht"),
+            Next::Info,
+        ));
+        return;
+    };
+    let numbers = |items: &mut Vec<(String, Next)>, s: &crate::core::state::Sale| {
+        let (v, p, f, n) = (
+            dollars(s.value),
+            dollars(s.payoff),
+            dollars(s.fee),
+            dollars(s.net),
+        );
+        items.push((
+            tr(l, &format!("Price {v}"), &format!("Preis {v}")),
+            Next::Info,
+        ));
+        items.push((
+            tr(
+                l,
+                &format!("Loan payoff {p}"),
+                &format!("Kreditablösung {p}"),
+            ),
+            Next::Info,
+        ));
+        items.push((
+            tr(l, &format!("Agent's fee {f}"), &format!("Maklergebühr {f}")),
+            Next::Info,
+        ));
+        items.push((
+            tr(l, &format!("You get {n}"), &format!("Du erhältst {n}")),
+            Next::Info,
+        ));
+    };
+    numbers(items, &s);
+    items.push((
+        tr(l, "Sell now", "Jetzt verkaufen"),
+        Next::Sell(id.to_string()),
+    ));
+    if let Some(o) = c.open_offer(host, id) {
+        let until = super::calendar::civil_from_days(o.expires);
+        let date = format!("{}-{:02}-{:02}", until.year, until.month, until.day);
+        items.push((
+            tr(
+                l,
+                &format!("Buyer's offer until {date}:"),
+                &format!("Kaufangebot bis {date}:"),
+            ),
+            Next::Info,
+        ));
+        if let Ok(s) = c.sale_quote(id, Some(o.price)) {
+            numbers(items, &s);
+            items.push((
+                tr(l, "Accept the offer", "Angebot annehmen"),
+                Next::AcceptOffer,
+            ));
+        }
     }
 }
 
@@ -617,14 +690,14 @@ impl Menu {
                             Next::Tenant(id.clone()),
                         ));
                     }
-                    if let Ok(s) = c.state.prepare_sell(&c.catalog, &id) {
+                    if let Ok(s) = c.sale_quote(&id, None) {
                         items.push((
                             tr(
                                 l,
                                 &format!("Sell (you get {})", dollars(s.net)),
                                 &format!("Verkaufen (du erhältst {})", dollars(s.net)),
                             ),
-                            Next::Sell(id.clone()),
+                            Next::Go(Page::Sell(id.clone())),
                         ));
                     }
                 }
@@ -636,6 +709,10 @@ impl Menu {
             Page::Furnishing(id) => {
                 title = tr(l, "Furnishing", "Einrichtung");
                 furnishing_lines(&mut items, c, &id, l);
+            }
+            Page::Sell(id) => {
+                title = tr(l, "Sell", "Verkaufen");
+                sale_lines(&mut items, c, host, &id, l);
             }
             Page::Viewing(id) => {
                 title = c.property(&id).map_or(id.clone(), |p| p.name.clone());
@@ -865,8 +942,16 @@ impl Menu {
                         self.back();
                     }
                 }
+                // a sale leaves the confirm page and the gone home's page
                 Next::Sell(id) => {
                     if c.sell(host, &id).is_ok() {
+                        self.back();
+                        self.back();
+                    }
+                }
+                Next::AcceptOffer => {
+                    if c.accept_offer(host).is_ok() {
+                        self.back();
                         self.back();
                     }
                 }
@@ -1013,6 +1098,9 @@ mod tests {
             .iter()
             .any(|t| t.contains("End the tenancy")));
         select(&mut m, &mut c, &mut h, "Sell (you get");
+        assert_eq!(m.page(), &Page::Sell("loft_01".into()));
+        assert_eq!(c.state.owned.len(), 1, "only the confirm page so far");
+        select(&mut m, &mut c, &mut h, "Sell now");
         assert!(c.state.owned.is_empty());
         assert_eq!(m.page(), &Page::Owned);
     }

@@ -85,6 +85,26 @@ pub fn days_from_civil(d: GameDate) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// The date of a day counted by [`days_from_civil`] (the inverse; H. Hinnant's algorithm).
+/// Days far outside the calendar's years are clamped to them.
+pub fn civil_from_days(days: i64) -> GameDate {
+    // about 1.3 billion years either way keeps the year inside i32
+    let z = days.clamp(-500_000_000_000, 500_000_000_000) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    GameDate {
+        year: year.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        month,
+        day,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +159,33 @@ mod tests {
         assert_eq!(at(2024, 3, 1, 0, 0) - at(2024, 2, 28, 0, 0), 2 * 1440);
         assert_eq!(at(2027, 1, 1, 0, 0) - at(2026, 1, 1, 0, 0), 365 * 1440);
         assert_eq!(days_from_civil(GameDate::new(2000, 3, 1).unwrap()), 11_017);
+    }
+
+    #[test]
+    fn day_counts_turn_back_into_dates() {
+        for (y, m, d) in [
+            (1970, 1, 1),
+            (1969, 12, 31),
+            (2000, 2, 29),
+            (2026, 12, 31),
+            (1600, 3, 1),
+            (-44, 3, 15),
+        ] {
+            let date = GameDate {
+                year: y,
+                month: m,
+                day: d,
+            };
+            assert_eq!(civil_from_days(days_from_civil(date)), date, "{date:?}");
+        }
+        let start = days_from_civil(GameDate::new(2023, 1, 1).unwrap());
+        for n in 0..(366 * 4) {
+            let date = civil_from_days(start + n);
+            assert!(date.is_valid(), "{date:?}");
+            assert_eq!(days_from_civil(date), start + n);
+        }
+        // extremes do not panic
+        assert!(civil_from_days(i64::MAX).is_valid());
+        assert!(civil_from_days(i64::MIN).is_valid());
     }
 }
