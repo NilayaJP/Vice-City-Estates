@@ -14,7 +14,7 @@
 //! The order of every purchase is the usual one: check here, the game charges, then the state
 //! records it.
 
-use super::catalog::{Property, ZoneKind, MAX_FURNISH_COST};
+use super::catalog::{Property, ZoneKind, MAX_FURNISH_COST, MAX_FURNISH_SETS};
 
 /// The kinds of upgrade, in menu order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -165,6 +165,8 @@ pub enum UpgradeRefusal {
     SetOwned,
     /// The set must be bought first.
     SetNotOwned,
+    /// The home has the most furnishing sets it can keep.
+    TooManySets,
     /// The game did not switch the set; nothing changed.
     GameRefused,
 }
@@ -220,14 +222,16 @@ pub fn rest_with_comfort(rest: u8, comfort: u8) -> u8 {
 }
 
 /// What the upgrades add to an owner's sale value: half of what was spent, plus the comfort
-/// bonus (a per cent of the catalog price per level). Never negative, at most [`MAX_SPENT`].
+/// bonus (a per cent of the catalog price per level), but never more than was spent, so buying
+/// and selling upgrades cannot make money at any cost option. Never negative.
 pub fn value_bonus(base_price: i64, imp: &Improvements) -> i64 {
     let half = i128::from(imp.spent.clamp(0, MAX_SPENT)) / 2;
     let comfort = i128::from(base_price.max(0))
         * i128::from(COMFORT_VALUE_PERCENT)
         * i128::from(imp.levels.get(Kind::Comfort))
         / 100;
-    (half + comfort).clamp(0, i128::from(MAX_SPENT)) as i64
+    let spent = i128::from(imp.spent.clamp(0, MAX_SPENT));
+    (half + comfort).clamp(0, spent) as i64
 }
 
 /// Checks the next level for a home (`renter`: leased, not owned). Returns the new level.
@@ -268,6 +272,10 @@ pub fn check_buy_set(p: &Property, imp: &Improvements, set: &str) -> Result<i64,
     let cost = set_cost(p, set).ok_or(UpgradeRefusal::UnknownSet)?;
     if imp.sets.iter().any(|s| s == set) {
         return Err(UpgradeRefusal::SetOwned);
+    }
+    // a saved list can still hold sets the catalog no longer names
+    if imp.sets.len() >= MAX_FURNISH_SETS {
+        return Err(UpgradeRefusal::TooManySets);
     }
     Ok(cost)
 }
@@ -687,6 +695,42 @@ mod flow {
     }
 
     #[test]
+    fn sets_the_catalog_dropped_are_not_set_up_and_not_reported() {
+        let (mut c, mut h) = villa_owner();
+        c.buy_furnishing(&mut h, "villa_07", "set_modern").unwrap();
+        c.buy_furnishing(&mut h, "villa_07", "set_classic").unwrap();
+        let i = c
+            .catalog
+            .properties
+            .iter()
+            .position(|p| p.id == "villa_07")
+            .unwrap();
+        c.catalog.properties[i]
+            .furnish
+            .retain(|f| f.name != "set_modern");
+        h.furnishing.clear();
+        c.restore_after_load(&mut h);
+        assert_eq!(
+            h.furnishing,
+            vec![("villa_07".into(), "set_classic".into(), true, true)],
+            "only the set the catalog still names"
+        );
+        // all named sets gone: nothing is tried, nothing is said, even on arrival
+        c.catalog.properties[i].furnish.clear();
+        h.furnishing.clear();
+        h.refuse_furnish = true;
+        h.position = [5000.0, 5000.0, 0.0];
+        c.tick(&mut h);
+        c.restore_after_load(&mut h);
+        h.position = c.property("villa_07").unwrap().entrance;
+        c.tick(&mut h);
+        assert!(h.furnishing.is_empty(), "{:?}", h.furnishing);
+        assert!(!h.notes.iter().any(|n| n.contains("could not be set up")));
+        // the state still remembers both, in case the catalog names them again
+        assert_eq!(c.state.improvements("villa_07").unwrap().active.len(), 2);
+    }
+
+    #[test]
     fn the_upgrade_and_furnishing_pages_show_levels_prices_and_sets() {
         use crate::core::menu::{Key, Menu};
         let (mut c, mut h) = villa_owner();
@@ -896,7 +940,13 @@ mod tests {
         };
         assert_eq!(value_bonus(1_000_000, &imp), 15_000);
         imp.levels.set(Kind::Comfort, 2);
-        assert_eq!(value_bonus(1_000_000, &imp), 15_000 + 20_000);
+        assert_eq!(
+            value_bonus(1_000_000, &imp),
+            30_000,
+            "capped at the spend, not 35,000"
+        );
+        imp.spent = 100_000;
+        assert_eq!(value_bonus(1_000_000, &imp), 50_000 + 20_000);
         imp.spent = i64::MAX;
         assert_eq!(
             value_bonus(i64::MAX, &imp),

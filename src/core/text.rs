@@ -599,6 +599,10 @@ fn upgrade_refusal(de: bool, r: &UpgradeRefusal) -> String {
             "Buy that furnishing first.".into(),
             "Kauf diese Einrichtung zuerst.".into(),
         ),
+        UpgradeRefusal::TooManySets => pick(
+            "This home has all the furnishing it can keep.".into(),
+            "Dieses Zuhause hat schon so viel Einrichtung, wie es aufnehmen kann.".into(),
+        ),
         UpgradeRefusal::GameRefused => pick(
             "The game could not change the furnishing right now; nothing changed.".into(),
             "Das Spiel konnte die Einrichtung gerade nicht ändern; nichts hat sich geändert."
@@ -1063,6 +1067,7 @@ mod tests {
             U::UnknownSet,
             U::SetOwned,
             U::SetNotOwned,
+            U::TooManySets,
             U::GameRefused,
         ] {
             let (en, de) = (upgrade_refusal(false, &r), upgrade_refusal(true, &r));
