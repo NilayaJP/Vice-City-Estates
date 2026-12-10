@@ -495,6 +495,10 @@ fn refusal(de: bool, r: &Refusal) -> String {
             "No buyer's offer is open for it.".into(),
             "Dafür liegt kein Kaufangebot vor.".into(),
         ),
+        Refusal::Moving => pick(
+            "Wait a moment: you are still being moved.".into(),
+            "Warte kurz: du wirst noch bewegt.".into(),
+        ),
     }
 }
 
@@ -759,6 +763,10 @@ fn travel_refusal(de: bool, r: &TravelRefusal) -> String {
             "The game could not move you right now.".into(),
             "Das Spiel konnte dich gerade nicht bewegen.".into(),
         ),
+        TravelRefusal::Moving => pick(
+            "Wait a moment: you are still being moved.".into(),
+            "Warte kurz: du wirst noch bewegt.".into(),
+        ),
     }
 }
 
@@ -1001,6 +1009,7 @@ mod tests {
             WhileViewing,
             NotCalm,
             NoOffer,
+            Moving,
             DownPaymentTooLow { minimum: 1 },
         ] {
             assert!(!refusal(false, &r).is_empty() && !refusal(true, &r).is_empty());
@@ -1046,6 +1055,7 @@ mod tests {
             T::NoClock,
             T::ChargeFailed,
             T::GameRefused,
+            T::Moving,
         ] {
             let (en, de) = (travel_refusal(false, &r), travel_refusal(true, &r));
             assert!(!en.is_empty() && !de.is_empty() && en != de, "{r:?}");

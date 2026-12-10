@@ -130,6 +130,8 @@ pub enum Refusal {
     NotCalm,
     /// No buyer's offer is open for that home.
     NoOffer,
+    /// The game is still moving the player for the mod.
+    Moving,
 }
 
 impl From<catalog::Unavailable> for Refusal {

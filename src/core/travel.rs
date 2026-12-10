@@ -31,6 +31,8 @@ pub enum TravelRefusal {
     ChargeFailed,
     /// The game did not move the player.
     GameRefused,
+    /// The game is still moving the player for the mod.
+    Moving,
 }
 
 /// The fare, never above [`MAX_TRAVEL_COST`] and never negative.

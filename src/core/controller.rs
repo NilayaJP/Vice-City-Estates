@@ -89,6 +89,45 @@ pub trait Host {
     /// Switches a furnishing set (an opaque name from the catalog's `furnish` lines) of the
     /// property's interior on or off; `false` if the game did not do it.
     fn set_furnishing(&mut self, property: &str, set: &str, active: bool) -> bool;
+    /// How the last move of the player that the host accepted (`enter_interior`,
+    /// `leave_interior`, `travel_to` returned true) is going. A host that moves the player at
+    /// once never says `Busy` (the default: `Idle`). A host that moves over several frames says
+    /// `Busy` until it is over, then `Done` or `Failed` until the next move starts.
+    fn move_state(&mut self) -> MoveState {
+        MoveState::Idle
+    }
+}
+
+/// See [`Host::move_state`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveState {
+    /// No move is known (or the host moves at once).
+    Idle,
+    /// The game is still moving the player.
+    Busy,
+    /// The last move ended where it should.
+    Done,
+    /// The last move did not happen or did not end where it should.
+    Failed,
+}
+
+/// A move of the player the host is still carrying out, and what to do when it ends.
+#[derive(Clone, Debug, PartialEq)]
+enum PendingMove {
+    /// Into the interior of a viewing.
+    View { id: String },
+    /// Out of a viewing, back to its door.
+    LeaveView,
+    /// Out of an interrupted viewing after a load.
+    Restore,
+    /// Fast travel; the fare is refunded if it fails.
+    Travel {
+        id: String,
+        fare: i64,
+        now: Option<i64>,
+    },
+    /// Out of a home that was sold or lost.
+    Outside,
 }
 
 /// How close the player must be to a property's entrance to use it.
@@ -114,6 +153,8 @@ pub struct Controller {
     furnish_here: Option<String>,
     /// Homes whose furnishing the game could not set up; told once each.
     furnish_warned: Vec<String>,
+    /// A move of the player the game is still carrying out.
+    moving: Option<PendingMove>,
 }
 
 impl Controller {
@@ -168,6 +209,65 @@ impl Controller {
             custody_full_warned: Vec::new(),
             furnish_here: None,
             furnish_warned: Vec::new(),
+            moving: None,
+        }
+    }
+
+    /// True while the game is still moving the player for the mod (into or out of an interior,
+    /// or on a trip); other moves are refused meanwhile. `tick` sees the end of it.
+    pub fn moving(&self) -> bool {
+        self.moving.is_some()
+    }
+
+    /// Checks on a move in progress and finishes it when the game is done with it.
+    fn poll_move(&mut self, host: &mut dyn Host) {
+        let Some(pending) = self.moving.clone() else {
+            return;
+        };
+        let ok = match host.move_state() {
+            MoveState::Busy => return,
+            MoveState::Done => true,
+            // a host that forgot the move: treated as failed, never as done
+            MoveState::Failed | MoveState::Idle => false,
+        };
+        self.moving = None;
+        match pending {
+            PendingMove::View { id } => {
+                if ok {
+                    self.viewing_started(host, &id);
+                } else {
+                    self.viewing_failed(host, &id);
+                }
+            }
+            PendingMove::LeaveView => {
+                if ok {
+                    self.viewing_left(host);
+                } else {
+                    self.refuse(host, Refusal::DoorFailed);
+                }
+            }
+            PendingMove::Restore => {
+                if ok {
+                    self.restore_warned = false;
+                    self.state.viewing = None;
+                    self.save_state();
+                } else if !self.restore_warned {
+                    self.restore_warned = true;
+                    self.refuse(host, Refusal::DoorFailed);
+                }
+            }
+            PendingMove::Travel { id, fare, now } => {
+                if ok {
+                    self.travel_done(host, &id, fare, now);
+                } else {
+                    self.travel_failed(host, fare);
+                }
+            }
+            PendingMove::Outside => {
+                if !ok {
+                    self.refuse(host, Refusal::DoorFailed);
+                }
+            }
         }
     }
 
@@ -412,6 +512,9 @@ impl Controller {
             return Ok(());
         }
         let checked = (|| {
+            if self.moving.is_some() {
+                return Err(Refusal::Moving);
+            }
             if self.state.viewing.is_some() {
                 return Err(Refusal::NothingToDo);
             }
@@ -440,32 +543,86 @@ impl Controller {
             door,
         });
         self.save_state();
-        if !host.enter_interior(&interior) {
-            self.state.viewing = None;
-            self.save_state();
-            self.refuse(host, Refusal::DoorFailed);
-            return Err(Refusal::DoorFailed);
+        let accepted = host.enter_interior(&interior);
+        match (accepted, accepted.then(|| host.move_state())) {
+            (true, Some(MoveState::Busy)) => {
+                // the game moves the player over the next frames; `tick` sees the end
+                self.moving = Some(PendingMove::View { id: id.to_string() });
+                Ok(())
+            }
+            (true, Some(MoveState::Failed)) | (false, _) => {
+                self.state.viewing = None;
+                self.save_state();
+                self.refuse(host, Refusal::DoorFailed);
+                Err(Refusal::DoorFailed)
+            }
+            _ => {
+                self.viewing_started(host, id);
+                Ok(())
+            }
         }
+    }
+
+    fn viewing_started(&mut self, host: &mut dyn Host, id: &str) {
         let name = self.name(id);
         self.say(host, Msg::Viewing { name });
-        Ok(())
+    }
+
+    /// Entering failed after it started: a player who still ended up inside keeps the viewing
+    /// (so the menu can bring them out); otherwise the viewing is dropped.
+    fn viewing_failed(&mut self, host: &mut dyn Host, id: &str) {
+        let inside = self
+            .catalog
+            .get(id)
+            .and_then(|p| p.interior.clone())
+            .is_some_and(|i| host.player_in_interior(&i));
+        if inside {
+            self.viewing_started(host, id);
+            return;
+        }
+        if self.state.viewing.as_ref().is_some_and(|v| v.id == id) {
+            self.state.viewing = None;
+            self.save_state();
+        }
+        self.refuse(host, Refusal::DoorFailed);
+    }
+
+    fn viewing_left(&mut self, host: &mut dyn Host) {
+        let Some(v) = self.state.viewing.take() else {
+            return;
+        };
+        self.save_state();
+        let name = self.name(&v.id);
+        self.say(host, Msg::ViewingEnded { name });
     }
 
     /// Ends a viewing: the player is put back at the remembered door. `false` if there was no
     /// viewing or the game could not move the player (the viewing then stays, to try again).
+    /// With a game that moves the player over several frames, `true` means the move started; the
+    /// viewing ends when `tick` sees it done.
     pub fn leave_view(&mut self, host: &mut dyn Host) -> bool {
         let Some(v) = self.state.viewing.clone() else {
             return false;
         };
-        if !host.leave_interior(v.door) {
-            self.refuse(host, Refusal::DoorFailed);
+        if self.moving.is_some() {
+            self.refuse(host, Refusal::Moving);
             return false;
         }
-        self.state.viewing = None;
-        self.save_state();
-        let name = self.name(&v.id);
-        self.say(host, Msg::ViewingEnded { name });
-        true
+        let accepted = host.leave_interior(v.door);
+        match (accepted, accepted.then(|| host.move_state())) {
+            (true, Some(MoveState::Busy)) => {
+                self.moving = Some(PendingMove::LeaveView);
+                true
+            }
+            (true, Some(MoveState::Failed)) | (false, _) => {
+                self.refuse(host, Refusal::DoorFailed);
+                false
+            }
+            _ => {
+                self.viewing_left(host);
+                true
+            }
+        }
     }
 
     /// After loading: a viewing that was still open (a crash, a reload) ends at the door, also
@@ -490,17 +647,28 @@ impl Controller {
         let Some(v) = self.state.viewing.clone() else {
             return false;
         };
+        if self.moving.is_some() {
+            return false; // a move is under way; `tick` finishes it
+        }
         let inside = match self.catalog.get(&v.id).map(|p| p.interior.clone()) {
             Some(Some(interior)) => host.player_in_interior(&interior),
             Some(None) => false,
             None => true,
         };
-        if inside && !host.leave_interior(v.door) {
-            if !self.restore_warned {
-                self.restore_warned = true;
-                self.refuse(host, Refusal::DoorFailed);
+        if inside {
+            let accepted = host.leave_interior(v.door);
+            let state = accepted.then(|| host.move_state());
+            if state == Some(MoveState::Busy) {
+                self.moving = Some(PendingMove::Restore);
+                return false;
             }
-            return false;
+            if !accepted || state == Some(MoveState::Failed) {
+                if !self.restore_warned {
+                    self.restore_warned = true;
+                    self.refuse(host, Refusal::DoorFailed);
+                }
+                return false;
+            }
         }
         self.restore_warned = false;
         self.state.viewing = None;
@@ -600,7 +768,13 @@ impl Controller {
         if let Some(p) = self.catalog.get(id).cloned() {
             if let Some(interior) = &p.interior {
                 if host.player_in_interior(interior) {
-                    outside = host.leave_interior(p.outside());
+                    outside = self.moving.is_none() && host.leave_interior(p.outside());
+                    match outside.then(|| host.move_state()) {
+                        // started; a failure is told when `tick` sees it
+                        Some(MoveState::Busy) => self.moving = Some(PendingMove::Outside),
+                        Some(MoveState::Failed) => outside = false,
+                        _ => {}
+                    }
                 }
             }
             if !p.zones.is_empty() {
@@ -979,6 +1153,9 @@ impl Controller {
         if self.frozen || !self.options.fast_travel_enabled {
             return Err(TravelRefusal::Off);
         }
+        if self.moving.is_some() {
+            return Err(TravelRefusal::Moving);
+        }
         if self.state.viewing.is_some() {
             return Err(TravelRefusal::Viewing);
         }
@@ -1032,20 +1209,44 @@ impl Controller {
             self.say(host, Msg::TravelRefused(TravelRefusal::ChargeFailed));
             return Err(TravelRefusal::ChargeFailed);
         }
-        if !host.travel_to(door) {
-            if fare > 0 && !host.credit(fare) {
-                // kept and retried by every tick, so the fare is never lost
-                self.state.refund_pending = self
-                    .state
-                    .refund_pending
-                    .saturating_add(fare)
-                    .min(persist::MAX_REFUND_PENDING);
-                self.save_state();
-                self.say(host, Msg::TravelRefundFailed { amount: fare });
+        let accepted = host.travel_to(door);
+        match (accepted, accepted.then(|| host.move_state())) {
+            (true, Some(MoveState::Busy)) => {
+                // the fare stays charged while the game moves the player; a failure refunds it
+                self.moving = Some(PendingMove::Travel {
+                    id: id.to_string(),
+                    fare,
+                    now,
+                });
+                Ok(())
             }
-            self.say(host, Msg::TravelRefused(TravelRefusal::GameRefused));
-            return Err(TravelRefusal::GameRefused);
+            (true, Some(MoveState::Failed)) | (false, _) => {
+                self.travel_failed(host, fare);
+                Err(TravelRefusal::GameRefused)
+            }
+            _ => {
+                self.travel_done(host, id, fare, now);
+                Ok(())
+            }
         }
+    }
+
+    /// The game did not move the player: the fare goes back (or is kept to be paid back).
+    fn travel_failed(&mut self, host: &mut dyn Host, fare: i64) {
+        if fare > 0 && !host.credit(fare) {
+            // kept and retried by every tick, so the fare is never lost
+            self.state.refund_pending = self
+                .state
+                .refund_pending
+                .saturating_add(fare)
+                .min(persist::MAX_REFUND_PENDING);
+            self.save_state();
+            self.say(host, Msg::TravelRefundFailed { amount: fare });
+        }
+        self.say(host, Msg::TravelRefused(TravelRefusal::GameRefused));
+    }
+
+    fn travel_done(&mut self, host: &mut dyn Host, id: &str, fare: i64, now: Option<i64>) {
         if now.is_some() {
             self.state.last_travel = now;
         }
@@ -1056,7 +1257,6 @@ impl Controller {
         } else {
             self.save_state();
         }
-        Ok(())
     }
 
     /// Checks a rest: the hours the clock moves, the recovery level (0: none) and the clock now.
@@ -1374,6 +1574,7 @@ impl Controller {
         if self.frozen {
             return;
         }
+        self.poll_move(host);
         self.retry_refund(host);
         let here = self.home_here(host);
         if here != self.furnish_here {
@@ -1616,6 +1817,55 @@ pub mod tests {
         pub crash_on_move: bool,
         /// Every furnishing switch the mod asked for: (property, set, active, done).
         pub furnishing: Vec<(String, String, bool, bool)>,
+        /// Moves of the player take several frames: they wait in `queued` until `finish_move`.
+        pub async_moves: bool,
+        pub queued: Option<FakeMove>,
+        pub move_now: MoveState,
+    }
+
+    /// A move of the player a slow fake game has accepted but not done yet.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum FakeMove {
+        Enter(String),
+        Leave([f32; 3]),
+        Travel([f32; 3]),
+    }
+
+    impl FakeHost {
+        /// Ends the queued move: `ok` carries it out, otherwise nothing moves.
+        pub fn finish_move(&mut self, ok: bool) {
+            let Some(m) = self.queued.take() else {
+                return;
+            };
+            if ok {
+                match m {
+                    FakeMove::Enter(i) => self.interior = Some(i),
+                    FakeMove::Leave(d) => {
+                        self.interior = None;
+                        self.position = d;
+                    }
+                    FakeMove::Travel(p) => {
+                        self.interior = None;
+                        self.position = p;
+                    }
+                }
+            }
+            self.move_now = if ok {
+                MoveState::Done
+            } else {
+                MoveState::Failed
+            };
+        }
+
+        /// Queues a move (slow game) and says whether it was queued.
+        fn queue(&mut self, m: FakeMove) -> bool {
+            if !self.async_moves {
+                return false;
+            }
+            self.queued = Some(m);
+            self.move_now = MoveState::Busy;
+            true
+        }
     }
 
     impl FakeHost {
@@ -1654,6 +1904,9 @@ pub mod tests {
                 refuse_furnish: false,
                 crash_on_move: false,
                 furnishing: Vec::new(),
+                async_moves: false,
+                queued: None,
+                move_now: MoveState::Idle,
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
                 minutes: 22 * 60,
@@ -1753,6 +2006,9 @@ pub mod tests {
             if self.refuse_enter {
                 return false;
             }
+            if self.queue(FakeMove::Enter(interior.to_string())) {
+                return true;
+            }
             self.interior = Some(interior.to_string());
             true
         }
@@ -1762,6 +2018,9 @@ pub mod tests {
             }
             if self.refuse_enter {
                 return false;
+            }
+            if self.queue(FakeMove::Leave(door)) {
+                return true;
             }
             self.interior = None;
             self.position = door;
@@ -1833,6 +2092,9 @@ pub mod tests {
             if self.refuse_travel {
                 return false;
             }
+            if self.queue(FakeMove::Travel(pos)) {
+                return true;
+            }
             self.position = pos;
             self.interior = None;
             true
@@ -1848,6 +2110,9 @@ pub mod tests {
             self.furnishing
                 .push((property.to_string(), set.to_string(), active, done));
             done
+        }
+        fn move_state(&mut self) -> MoveState {
+            self.move_now
         }
     }
 
@@ -2872,5 +3137,140 @@ pub mod tests {
         frozen.tick(&mut h);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A game that moves the player over several frames: the controller waits for the end.
+#[cfg(test)]
+mod slow_moves {
+    use super::tests::{controller, FakeHost, FakeMove};
+    use super::*;
+    use crate::core::state::Payment;
+
+    const STREET: [f32; 3] = [600.0, 600.0, 0.0];
+
+    fn slow() -> FakeHost {
+        FakeHost {
+            async_moves: true,
+            ..FakeHost::new()
+        }
+    }
+
+    fn at_villa(c: &Controller, h: &mut FakeHost) -> [f32; 3] {
+        let e = c.property("villa_07").unwrap().entrance;
+        h.position = [e[0] + 1.0, e[1], e[2]];
+        h.position
+    }
+
+    #[test]
+    fn a_viewing_waits_for_the_game_and_says_so_only_when_inside() {
+        let (mut c, mut h) = (controller(None), slow());
+        let door = at_villa(&c, &mut h);
+        assert_eq!(c.view(&mut h, "villa_07"), Ok(()));
+        assert!(c.moving() && h.interior.is_none());
+        assert!(
+            c.state.viewing.is_some(),
+            "saved before the move, for a crash"
+        );
+        assert!(h.notes.is_empty(), "nothing said while moving");
+        // other moves wait
+        assert_eq!(c.view(&mut h, "villa_07"), Err(Refusal::Moving));
+        assert!(!c.leave_view(&mut h));
+        c.tick(&mut h);
+        assert!(c.moving(), "still busy");
+        h.finish_move(true);
+        c.tick(&mut h);
+        assert!(!c.moving());
+        assert_eq!(h.interior.as_deref(), Some("sample_villa_room"));
+        assert!(h.notes.last().unwrap().contains("Hillside Villa"));
+        // leaving: the viewing stays until the game is done
+        assert!(c.leave_view(&mut h));
+        assert_eq!(h.queued, Some(FakeMove::Leave(door)));
+        assert!(c.moving() && c.state.viewing.is_some());
+        h.finish_move(true);
+        c.tick(&mut h);
+        assert!(!c.moving() && c.state.viewing.is_none());
+        assert_eq!(h.position, door);
+    }
+
+    #[test]
+    fn a_failed_entry_drops_the_viewing_unless_the_player_got_inside() {
+        let (mut c, mut h) = (controller(None), slow());
+        at_villa(&c, &mut h);
+        c.view(&mut h, "villa_07").unwrap();
+        h.finish_move(false);
+        c.tick(&mut h);
+        assert!(!c.moving() && c.state.viewing.is_none());
+        assert!(h.notes.last().unwrap().contains("not possible right now"));
+        // the game says failed but the player stands inside: the viewing stays, to leave by menu
+        c.view(&mut h, "villa_07").unwrap();
+        h.finish_move(false);
+        h.interior = Some("sample_villa_room".into());
+        c.tick(&mut h);
+        assert!(c.state.viewing.is_some());
+        // a failed exit keeps the viewing and says so
+        assert!(c.leave_view(&mut h));
+        h.finish_move(false);
+        c.tick(&mut h);
+        assert!(c.state.viewing.is_some() && !c.moving());
+        assert!(h.notes.last().unwrap().contains("not possible right now"));
+    }
+
+    #[test]
+    fn a_host_that_forgets_the_move_counts_as_failed() {
+        let (mut c, mut h) = (controller(None), slow());
+        at_villa(&c, &mut h);
+        c.view(&mut h, "villa_07").unwrap();
+        h.move_now = MoveState::Idle;
+        c.tick(&mut h);
+        assert!(!c.moving() && c.state.viewing.is_none());
+    }
+
+    #[test]
+    fn a_failed_trip_refunds_the_fare_only_after_the_game_gave_up() {
+        let mut c = controller(None);
+        let text = catalog::SAMPLE.replace(
+            "bounds -320.0 400.0 50.0 -280.0 440.0 70.0\n",
+            "bounds -320.0 400.0 50.0 -280.0 440.0 70.0\ndoor -300.0 395.0 55.0\n",
+        );
+        c.catalog = catalog::parse(&text).0;
+        c.options.fast_travel_cost = 500;
+        let mut h = slow();
+        c.buy(&mut h, "villa_07", Payment::Cash).unwrap();
+        h.position = STREET;
+        let money = h.money;
+        assert_eq!(c.travel(&mut h, "villa_07"), Ok(()));
+        assert_eq!(h.money, money - 500, "charged when the trip starts");
+        assert_eq!(c.travel(&mut h, "villa_07"), Err(TravelRefusal::Moving));
+        h.finish_move(false);
+        c.tick(&mut h);
+        assert_eq!((h.money, h.position), (money, STREET), "fare back");
+        assert!(c.state.last_travel.is_none());
+        // a good trip keeps the fare and starts the cooldown clock
+        c.travel(&mut h, "villa_07").unwrap();
+        h.finish_move(true);
+        c.tick(&mut h);
+        assert_eq!(h.money, money - 500);
+        assert!(c.state.last_travel.is_some());
+        assert!(h
+            .notes
+            .iter()
+            .any(|n| n.contains("travelled to Hillside Villa")));
+    }
+
+    #[test]
+    fn an_interrupted_viewing_is_ended_by_a_slow_move_after_load() {
+        let (mut c, mut h) = (controller(None), slow());
+        c.state.viewing = Some(crate::core::state::Viewing {
+            id: "villa_07".into(),
+            door: STREET,
+        });
+        h.interior = Some("sample_villa_room".into());
+        assert!(!c.restore_after_load(&mut h), "started, not resolved yet");
+        assert!(c.moving());
+        assert!(!c.restore_after_load(&mut h), "no second move meanwhile");
+        h.finish_move(true);
+        c.tick(&mut h);
+        assert!(c.state.viewing.is_none() && h.position == STREET);
     }
 }
