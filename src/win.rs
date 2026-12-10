@@ -222,8 +222,13 @@ pub fn read_bytes(addr: usize, len: usize) -> Option<Vec<u8>> {
 
 /// Whether `addr..addr+len` is committed, readable memory.
 pub fn readable(addr: usize, len: usize) -> bool {
+    // A range that wraps around the address space is never readable (an unchecked sum let the
+    // all-ones address through once and crashed the game).
+    let Some(end) = addr.checked_add(len) else {
+        return false;
+    };
     let mut at = addr;
-    while at < addr + len {
+    while at < end {
         match query(at) {
             Some(r)
                 if r.state == COMMITTED
@@ -231,7 +236,10 @@ pub fn readable(addr: usize, len: usize) -> bool {
                     && r.protect & 0x101 == 0
                     && r.region_size > 0 =>
             {
-                at = r.base + r.region_size;
+                match r.base.checked_add(r.region_size) {
+                    Some(next) if next > at => at = next,
+                    _ => return false,
+                }
             }
             _ => return false,
         }
@@ -312,4 +320,25 @@ pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
     VirtualProtect(addr as *mut c_void, bytes.len(), old, &mut ignore);
     FlushInstructionCache(GetCurrentProcess(), addr as *const c_void, bytes.len());
     true
+}
+
+#[cfg(test)]
+mod readable_tests {
+    use super::*;
+
+    #[test]
+    fn a_range_that_wraps_or_reaches_past_the_address_space_is_not_readable() {
+        assert!(!readable(usize::MAX, 8));
+        assert!(!readable(usize::MAX - 3, 8));
+        assert!(!readable(usize::MAX, 0) || read_bytes(usize::MAX, 8).is_none());
+        assert_eq!(read_bytes(usize::MAX, 8), None);
+        assert_eq!(read_bytes(0xFFFF_FFFF_FFFF_FFF0, 0x20), None);
+    }
+
+    #[test]
+    fn memory_of_this_process_is_readable() {
+        let data = [1u8, 2, 3, 4];
+        assert!(readable(data.as_ptr() as usize, data.len()));
+        assert_eq!(read_bytes(data.as_ptr() as usize, 4), Some(data.to_vec()));
+    }
 }
