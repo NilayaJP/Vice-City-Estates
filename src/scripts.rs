@@ -357,9 +357,14 @@ impl Plan {
                 None => out.push("UI snapshot: the [layout] entries for it are missing".into()),
             },
             Some(Action::Tracking) => match &self.trk {
-                Some(t) => {
-                    crate::tracking::dump(mem, t, &crate::tracking::tls_blocks(), &self.dir, out)
-                }
+                Some(t) => crate::tracking::dump(
+                    mem,
+                    t,
+                    &crate::tracking::tls_blocks(),
+                    &crate::win::private_regions(),
+                    &self.dir,
+                    out,
+                ),
                 None => out.push("TRK the [layout] entries for it are missing".into()),
             },
             Some(Action::Programs) => {

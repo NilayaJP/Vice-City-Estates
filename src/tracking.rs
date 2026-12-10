@@ -21,7 +21,7 @@ pub struct TrkLayout {
 
 impl TrkLayout {
     /// Entries read from `[layout]`. Those marked rva are added to the image base.
-    pub const NAMES: [&'static str; 36] = [
+    pub const NAMES: [&'static str; 39] = [
         "TRK_HEAP",        // rva: cell with the heap base pointer
         "TRK_OWNERS",      // rva: list of data objects {cap, count, ptr}, 12-byte entries
         "TRK_OWNERS_HOST", // rva: the same list in host mode
@@ -58,6 +58,9 @@ impl TrkLayout {
         "ARR_ELEM_SIZE",   // in an array object: u32 element size
         "ARR_DATA",        // in an array object: first element
         "OWNER_HANDLE",    // in an owner list entry: u32 handle
+        "TRK_FN_A",        // code offsets of three of the data object's accessor functions
+        "TRK_FN_B",
+        "TRK_FN_C",
     ];
 
     pub fn from_map(map: &HashMap<String, usize>, base: usize) -> Result<TrkLayout, String> {
@@ -232,11 +235,65 @@ fn list(mem: &dyn Mem, l: &TrkLayout, wrapper: usize, out: &mut Regions) -> Opti
     Some((count, elem))
 }
 
-/// One dump. `tls_blocks` are the candidates for the thread-local block of this thread.
+/// Looks through memory regions for delegate objects that carry one of the accessor function
+/// offsets, and returns the data objects (the first field of such a delegate) that carry at least
+/// two of them, with how many matches each has. This needs no handle table.
+fn find_data_objects(
+    mem: &dyn Mem,
+    l: &TrkLayout,
+    regions: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let targets = [
+        l.g("TRK_FN_A") as u32,
+        l.g("TRK_FN_B") as u32,
+        l.g("TRK_FN_C") as u32,
+    ];
+    let (func_at, self_at) = (l.g("DELEGATE_FUNC"), l.g("DELEGATE_SELF"));
+    let mut hits: HashMap<usize, Vec<u32>> = HashMap::new();
+    const CHUNK: usize = 1 << 20;
+    for &(start, len) in regions {
+        let mut at = start;
+        while at < start + len {
+            let n = CHUNK.min(start + len - at);
+            if let Some(bytes) = mem.bytes(at, n) {
+                for (i, w) in bytes.chunks_exact(8).enumerate() {
+                    let v = u64::from_le_bytes(w.try_into().unwrap());
+                    let (code, program) = ((v as u32) & 0x1FFF_FFFF, (v >> 32) as u32);
+                    if program > 0x1000 || !targets.contains(&code) {
+                        continue;
+                    }
+                    let addr = at + i * 8;
+                    if addr < func_at {
+                        continue;
+                    }
+                    let obj = addr - func_at;
+                    if let Some(me) = mem.u64(obj + self_at).filter(|p| plausible(*p)) {
+                        hits.entry(me as usize).or_default().push(code);
+                    }
+                }
+            }
+            at += n;
+        }
+    }
+    let mut found: Vec<(usize, usize)> = hits
+        .into_iter()
+        .filter_map(|(me, mut codes)| {
+            codes.sort_unstable();
+            codes.dedup();
+            (codes.len() >= 2).then_some((me, codes.len()))
+        })
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+/// One dump. `tls_blocks` are the candidates for the thread-local blocks; `regions` the memory
+/// regions to look through for the data objects.
 pub fn dump_into(
     mem: &dyn Mem,
     l: &TrkLayout,
     tls_blocks: &[usize],
+    regions: &[(usize, usize)],
     out: &mut Vec<String>,
 ) -> Vec<u8> {
     let mut file = Regions::default();
@@ -388,6 +445,16 @@ pub fn dump_into(
         }
     }
 
+    // the data objects found by their accessor delegates, without any handle
+    for (me, matches) in find_data_objects(mem, l, regions) {
+        out.push(format!(
+            "TRK data object {me:#x} found by {matches} accessor delegate(s)"
+        ));
+        if !selves.contains(&me) {
+            selves.push(me);
+        }
+    }
+
     // owner lists (a list of data objects, each by a handle)
     for name in ["TRK_OWNERS", "TRK_OWNERS_HOST"] {
         let at = l.rva(name);
@@ -473,8 +540,15 @@ pub fn dump_into(
 }
 
 /// Writes `estates-trk-NN.bin`.
-pub fn dump(mem: &dyn Mem, l: &TrkLayout, tls_blocks: &[usize], dir: &Path, out: &mut Vec<String>) {
-    let bytes = dump_into(mem, l, tls_blocks, out);
+pub fn dump(
+    mem: &dyn Mem,
+    l: &TrkLayout,
+    tls_blocks: &[usize],
+    regions: &[(usize, usize)],
+    dir: &Path,
+    out: &mut Vec<String>,
+) {
+    let bytes = dump_into(mem, l, tls_blocks, regions, out);
     let mut n = 1;
     while dir.join(format!("estates-trk-{n:02}.bin")).exists() {
         n += 1;
@@ -665,6 +739,9 @@ mod tests {
             ("ARR_ELEM_SIZE", 16),
             ("ARR_DATA", 40),
             ("OWNER_HANDLE", 8),
+            ("TRK_FN_A", 867_724),
+            ("TRK_FN_B", 867_772),
+            ("TRK_FN_C", 867_899),
         ] {
             m.insert(n.to_owned(), v);
         }
@@ -733,7 +810,7 @@ mod tests {
     fn the_chain_from_the_registry_to_the_list_elements_is_followed_and_copied() {
         let m = world();
         let mut out = Vec::new();
-        let bytes = dump_into(&m, &layout(), &[0x9000], &mut out);
+        let bytes = dump_into(&m, &layout(), &[0x9000], &[], &mut out);
         let text = out.join("\n");
         assert!(text.contains("TRK handle table 0x9100"), "{text}");
         assert!(
@@ -776,7 +853,7 @@ mod tests {
     fn without_a_thread_block_the_rest_is_still_dumped() {
         let m = world();
         let mut out = Vec::new();
-        dump_into(&m, &layout(), &[], &mut out);
+        dump_into(&m, &layout(), &[], &[], &mut out);
         let text = out.join("\n");
         assert!(text.contains("0 handle table(s)"), "{text}");
         assert!(text.contains("getter unresolved"), "{text}");
@@ -790,6 +867,34 @@ mod tests {
         std::thread_local! { static X: std::cell::Cell<u32> = const { std::cell::Cell::new(7) }; }
         X.with(|x| x.set(8));
         assert!(!tls_blocks().is_empty());
+    }
+
+    #[test]
+    fn data_objects_are_found_by_their_accessor_delegates_without_handles() {
+        let mut m = Fake::default();
+        // a region of 0x400 bytes at 0x20000 with delegates for functions A and B that share
+        // the data object 0xC000, one for function A alone that points to 0xD000, and a decoy
+        let mut region = vec![0u8; 0x400];
+        let mut put = |at: usize, me: u64, func: u64| {
+            region[at + 8..at + 16].copy_from_slice(&me.to_le_bytes());
+            region[at + 16..at + 24].copy_from_slice(&func.to_le_bytes());
+        };
+        put(0x000, 0xC000, (7 << 32) | 867_724);
+        put(0x080, 0xC000, (7 << 32) | 0x6000_0000 | 867_772);
+        put(0x100, 0xD000, (7 << 32) | 867_724);
+        put(0x180, 0xE000, 0x1234_5678_9ABC_DEF0);
+        m.put(0x20000, &region);
+        let found = find_data_objects(&m, &layout(), &[(0x20000, 0x400)]);
+        assert_eq!(found, vec![(0xC000, 2)]);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn the_private_regions_of_this_process_are_listed() {
+        let x = Box::new([7u8; 4096]);
+        let at = x.as_ptr() as usize;
+        let regions = crate::win::private_regions();
+        assert!(regions.iter().any(|(s, l)| at >= *s && at < s + l));
     }
 
     #[test]

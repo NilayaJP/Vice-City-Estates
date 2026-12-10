@@ -164,6 +164,32 @@ pub fn image_at(base: usize) -> Option<Image> {
     })
 }
 
+/// The committed, readable, non-executable private regions of the process (the heaps), as
+/// (address, length). Used to look for objects by what they contain.
+pub fn private_regions() -> Vec<(usize, usize)> {
+    const PRIVATE: u32 = 0x20000;
+    let mut out = Vec::new();
+    let mut at = 0x1_0000usize;
+    while at < 0x7FFF_FFFF_0000 {
+        let Some(r) = query(at) else {
+            break;
+        };
+        if r.region_size == 0 {
+            break;
+        }
+        if r.state == COMMITTED
+            && r.kind == PRIVATE
+            && r.protect & READABLE != 0
+            && r.protect & EXECUTABLE == 0
+            && r.protect & 0x101 == 0
+        {
+            out.push((r.base, r.region_size));
+        }
+        at = r.base + r.region_size;
+    }
+    out
+}
+
 /// Reads a `T` from game memory if (and only if) the whole range is committed and readable.
 pub fn read<T: Copy>(addr: usize) -> Option<T> {
     if addr < 0x1_0000 || !readable(addr, std::mem::size_of::<T>()) {
