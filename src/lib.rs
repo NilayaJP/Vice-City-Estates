@@ -37,6 +37,8 @@ mod run2;
 mod run4;
 mod scan;
 mod scripts;
+#[allow(dead_code)] // reads only; its key is set in native_game
+mod tracking;
 #[allow(dead_code)] // reads only; its keys are set in native_game
 mod ui_probe;
 #[allow(dead_code)] // reads only; its key is set in native_game
@@ -201,7 +203,11 @@ fn run() {
                 if veh.is_none() {
                     log.line("run5: no [layout] VEH_LIST/REG_BASE entries: NumPad 7 does nothing");
                 }
-                Some((l, folder.clone(), ui, veh))
+                let trk = tracking::TrkLayout::from_map(&cfg.layout, image.base).ok();
+                if trk.is_none() {
+                    log.line("run5: no [layout] TRK_* entries: NumPad 9 does nothing");
+                }
+                Some((l, folder.clone(), ui, veh, trk))
             }
             Err(e) => {
                 log.line(&format!("run5: {e}: no script snapshots"));
@@ -232,7 +238,7 @@ fn run() {
             log.line("run4: NumPad 4 reads the vehicle (the other run4 keys are off the key map)");
         }
         if run5.is_some() {
-            log.line("run5: NumPad 1 lists the script threads, 2 takes a snapshot of their data into a file, 3 logs the save block directories, 5 writes a numbered marker, 6 logs the UI state, 7 dumps the vehicle records, 8 copies the loaded script programs (read-only)");
+            log.line("run5: NumPad 1 lists the script threads, 2 takes a snapshot of their data into a file, 3 logs the save block directories, 5 writes a numbered marker, 6 logs the UI state, 7 dumps the vehicle records, 8 copies the loaded script programs, 9 copies the vehicle-tracking objects (read-only)");
         }
         if purse.is_some() {
             log.line("run3: loaded, its keys are off the key map");

@@ -270,6 +270,8 @@ pub enum Action {
     Vehicles,
     /// A copy of the loaded script programs (see `programs`).
     Programs,
+    /// A copy of the vehicle-tracking objects (see `tracking`).
+    Tracking,
     /// A numbered marker line in the log, to tell later which step of the session a log line or
     /// a snapshot belongs to.
     Note,
@@ -287,6 +289,7 @@ pub struct Plan {
     /// After the first program dump: the programs already written, and a frame counter.
     prg_seen: Option<Vec<u32>>,
     prg_frames: u32,
+    trk: Option<crate::tracking::TrkLayout>,
 }
 
 impl Plan {
@@ -301,7 +304,14 @@ impl Plan {
             veh_dump: crate::vehicles::Dumper::new(),
             prg_seen: None,
             prg_frames: 0,
+            trk: None,
         }
+    }
+
+    /// Adds the vehicle-tracking copy.
+    pub fn with_tracking(mut self, trk: Option<crate::tracking::TrkLayout>) -> Plan {
+        self.trk = trk;
+        self
     }
 
     /// Adds the vehicle record dump.
@@ -345,6 +355,12 @@ impl Plan {
             Some(Action::Ui) => match &self.ui {
                 Some(l) => crate::ui_probe::snapshot(mem, l, &mut self.ui_last, out),
                 None => out.push("UI snapshot: the [layout] entries for it are missing".into()),
+            },
+            Some(Action::Tracking) => match &self.trk {
+                Some(t) => {
+                    crate::tracking::dump(mem, t, &crate::tracking::tls_blocks(), &self.dir, out)
+                }
+                None => out.push("TRK the [layout] entries for it are missing".into()),
             },
             Some(Action::Programs) => {
                 // the key dumps everything and then keeps watching for programs that start later

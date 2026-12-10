@@ -23,7 +23,7 @@ enum Press {
 /// Virtual-key codes: only NumPad 1-6 are used in this session (the script data look and the
 /// vehicle read). The keys of the earlier experiments (clock, cash, bank, teleport, notices,
 /// interiors) are off the key map; their code stays for the tests and later reuse.
-const KEYS: [(i32, Press); 8] = [
+const KEYS: [(i32, Press); 9] = [
     (0x61, Press::Run5(scripts::Action::Threads)),
     (0x62, Press::Run5(scripts::Action::Snapshot)),
     (0x63, Press::Run5(scripts::Action::Directories)),
@@ -32,6 +32,7 @@ const KEYS: [(i32, Press); 8] = [
     (0x66, Press::Run5(scripts::Action::Ui)),
     (0x67, Press::Run5(scripts::Action::Vehicles)),
     (0x68, Press::Run5(scripts::Action::Programs)),
+    (0x69, Press::Run5(scripts::Action::Tracking)),
 ];
 
 pub struct NativeGame {
@@ -168,6 +169,7 @@ pub fn start(
         std::path::PathBuf,
         Option<crate::ui_probe::UiLayout>,
         Option<crate::vehicles::VehLayout>,
+        Option<crate::tracking::TrkLayout>,
     )>,
 ) {
     if let Ok(mut active) = ACTIVE.lock() {
@@ -176,8 +178,14 @@ pub fn start(
             plan: Plan::new(),
             run2,
             run4: run4.map(|r| (run4::Plan::new(), r)),
-            run5: run5.map(|(l, dir, ui, veh)| {
-                (scripts::Plan::new(dir).with_ui(ui).with_vehicles(veh), l)
+            run5: run5.map(|(l, dir, ui, veh, trk)| {
+                (
+                    scripts::Plan::new(dir)
+                        .with_ui(ui)
+                        .with_vehicles(veh)
+                        .with_tracking(trk),
+                    l,
+                )
             }),
             purse,
             money: MoneyPlan::new(),
