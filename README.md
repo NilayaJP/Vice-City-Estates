@@ -31,6 +31,9 @@ The code is split in two:
 - `src/core/`: pure logic (state, economy, events, parking, menu, save file) behind a `Host` trait. It has no game access and is tested with a fake host.
 - the rest of `src/`: probes and the game-side host that will implement `Host` (script command calls, memory reads, a read-only query channel used for investigation).
 
+## Game connection
+Status: **written and unit-tested against fakes, not yet tried in the game.** `src/estates/` holds the real host for the rules (script commands, memory reads, the cash wallet, the interior pool, the vehicle list), a mover that puts the player into and out of interiors over several frames, and the driver that runs the menu and the rules from the frame hook behind a panic guard. It is off unless the private settings file says `estates_enabled = on`; without a catalog file it stays idle. Features the private file does not configure, or that are not proven in the game (moving parked cars, rest effects, item storage), are refused and named in the log. Design: [`docs/superpowers/specs/2026-12-11-game-connection-design.md`](docs/superpowers/specs/2026-12-11-game-connection-design.md).
+
 ## Build and test
 ```
 cargo test
