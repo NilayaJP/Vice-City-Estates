@@ -165,18 +165,18 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
                 deposit: num(deposit)?,
                 arrears: u32::try_from(num(arrears)?).map_err(|_| bad("bad arrears"))?,
             }),
+            // a bad viewing line is dropped, not fatal: losing it only means the player is not
+            // put back at the door after a crash
             ["viewing", id, x, y, z] => {
-                let f = |s: &str| {
-                    s.parse::<f32>()
-                        .ok()
-                        .filter(|v| v.is_finite())
-                        .ok_or(bad("bad position"))
-                };
-                state.viewing = Some(Viewing {
-                    id: (*id).to_string(),
-                    door: [f(x)?, f(y)?, f(z)?],
-                });
+                let f = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite());
+                if let (Some(x), Some(y), Some(z)) = (f(x), f(y), f(z)) {
+                    state.viewing = Some(Viewing {
+                        id: (*id).to_string(),
+                        door: [x, y, z],
+                    });
+                }
             }
+            ["viewing", ..] => {}
             ["history", month, income, expense] => state.history.push(MonthSummary {
                 month: num(month)?,
                 income: num(income)?,
@@ -379,15 +379,30 @@ mod tests {
     }
 
     #[test]
-    fn bad_lease_and_viewing_lines_are_load_errors() {
+    fn bad_viewing_lines_are_dropped_and_the_rest_loads() {
         for line in [
-            "lease villa_07 1 2 3",
-            "lease villa_07 1 2 3 x",
-            "lease villa_07 1 2 3 -1",
             "viewing boat_05 1 2",
             "viewing boat_05 1 2 z",
             "viewing boat_05 1 2 NaN",
             "viewing boat_05 1 2 inf",
+            "viewing",
+        ] {
+            let text = signed(&format!("vce-state 2\nseed 1\n{line}\nlast_month 5\n"));
+            let s = from_text(&text).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+            assert_eq!(
+                (s.viewing, s.seed, s.last_month),
+                (None, 1, Some(5)),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn bad_lease_lines_are_load_errors() {
+        for line in [
+            "lease villa_07 1 2 3",
+            "lease villa_07 1 2 3 x",
+            "lease villa_07 1 2 3 -1",
         ] {
             let text = signed(&format!("vce-state 2\nseed 1\n{line}\n"));
             assert!(

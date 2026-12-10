@@ -277,7 +277,10 @@ impl Controller {
             }
             let p = self.catalog.get(id).ok_or(Refusal::UnknownProperty)?;
             let interior = p.interior.clone().ok_or(Refusal::NoInterior)?;
-            let door = host.player_position().ok_or(Refusal::NotAtEntrance)?;
+            let door = host
+                .player_position()
+                .filter(|d| d.iter().all(|v| v.is_finite()))
+                .ok_or(Refusal::NotAtEntrance)?;
             if distance(p.entrance, door) > ENTRANCE_RADIUS {
                 return Err(Refusal::NotAtEntrance);
             }
@@ -1105,6 +1108,12 @@ pub mod tests {
         at_door(&c, &mut h, "villa_07");
         assert_eq!(c.view(&mut h, "villa_07"), Err(Refusal::NoInterior));
         let mut c = controller(None);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            h.position = [bad, 0.0, 0.0];
+            assert_eq!(c.view(&mut h, "villa_07"), Err(Refusal::NotAtEntrance));
+        }
+        assert!(c.state.viewing.is_none());
+        at_door(&c, &mut h, "villa_07");
         h.refuse_enter = true;
         assert_eq!(c.view(&mut h, "villa_07"), Err(Refusal::DoorFailed));
         assert!(c.state.viewing.is_none() && h.interior.is_none());
