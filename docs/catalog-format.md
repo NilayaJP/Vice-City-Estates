@@ -20,13 +20,13 @@ One block per property, from `property ID` to `end`. One key per line, then its 
 | `name` | text | no (the id) | shown in the menu |
 | `type` | `apartment`, `beach_house`, `villa`, `penthouse`, `houseboat`, `fixer` | yes | |
 | `district` | word | yes | the market moves prices per district |
-| `price` | whole dollars above 0 | yes | base price |
+| `price` | whole dollars, 1 to 1,000,000,000,000 | yes | base price |
 | `condition` | 0 to 1000 | no (800) | per mille |
-| `garage`, `storage` | whole number, 0 or more | no (0) | slots |
+| `garage`, `storage` | whole number, 0 to 1000 | no (0) | slots |
 | `features` | words | no | for example `pool alarm_basic` |
 | `entrance` | x y z | yes | where the player stands to use the menu for this house |
 | `interior` | name key | for offering | the game interior behind the door |
-| `zone` | `outdoor`/`garage` x y z radius capacity | no, several allowed | parking: a sphere; radius above 0, capacity 1 or more |
+| `zone` | `outdoor`/`garage` x y z radius capacity | no, several allowed | parking: a sphere; radius above 0 and at most 1000, capacity 1 to 1000 |
 | `usable` | `yes`, `no`, `unclear` | no (`unclear`) | what a supervised visit found |
 | `access` | `door`, `teleport` | no (`door`) | `door`: the player walks in through a real door and the mod finds the interior by its bounds. `teleport`: no usable door; the game side moves the player in and back out to the door spot |
 | `door` | x y z | for `teleport` | a safe outdoor spot in front of the house; eviction puts the player here (else at the entrance) |
@@ -35,7 +35,7 @@ One block per property, from `property ID` to `end`. One key per line, then its 
 | `note` | text | no | your own remark; the mod ignores it |
 | `end` | | yes | ends the block |
 
-All numbers must be finite (`nan` and `inf` are errors). A bad line drops the whole block.
+All numbers must be finite (`nan` and `inf` are errors), and every coordinate lies between -100,000 and 100,000. A bad line drops the whole block.
 
 ## When a property is offered
 

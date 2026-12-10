@@ -496,7 +496,18 @@ struct Draft {
     broken: bool,
 }
 
-/// Exactly `N` finite numbers.
+/// The highest price a catalog may ask (keeps every price formula far from overflow).
+pub const MAX_PRICE: i64 = 1_000_000_000_000;
+/// The most garage or storage slots.
+pub const MAX_SLOTS: u32 = 1_000;
+/// The most cars one parking zone counts.
+pub const MAX_CAPACITY: u32 = 1_000;
+/// The largest parking zone radius.
+pub const MAX_RADIUS: f32 = 1_000.0;
+/// No coordinate is further from the origin than this on any axis.
+pub const MAX_COORD: f32 = 100_000.0;
+
+/// Exactly `N` finite coordinates, each within [`MAX_COORD`].
 fn numbers<const N: usize>(value: &str, usage: &str) -> Result<[f32; N], String> {
     let words: Vec<&str> = value.split_whitespace().collect();
     if words.len() != N {
@@ -509,6 +520,9 @@ fn numbers<const N: usize>(value: &str, usage: &str) -> Result<[f32; N], String>
             .ok()
             .filter(|v| v.is_finite())
             .ok_or_else(|| usage.to_string())?;
+        if slot.abs() > MAX_COORD {
+            return Err(format!("coordinates are -{MAX_COORD} to {MAX_COORD}"));
+        }
     }
     Ok(out)
 }
@@ -535,24 +549,24 @@ fn parse_zone(value: &str) -> Result<ParkingZone, String> {
         return Err(USAGE.into());
     };
     let kind = ZoneKind::parse(kind).ok_or_else(|| format!("unknown zone kind {kind}"))?;
-    let f = |v: &str| {
-        v.parse::<f32>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .ok_or_else(|| USAGE.to_string())
-    };
-    let radius = f(radius)?;
-    if radius <= 0.0 {
-        return Err("zone radius must be above 0".into());
+    let radius = radius
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| USAGE.to_string())?;
+    if radius <= 0.0 || radius > MAX_RADIUS {
+        return Err(format!(
+            "zone radius must be above 0 and at most {MAX_RADIUS}"
+        ));
     }
     let capacity = capacity
         .parse::<u32>()
         .ok()
-        .filter(|c| *c > 0)
-        .ok_or("zone capacity must be 1 or more")?;
+        .filter(|c| (1..=MAX_CAPACITY).contains(c))
+        .ok_or_else(|| format!("zone capacity must be 1 to {MAX_CAPACITY}"))?;
     Ok(ParkingZone {
         kind,
-        centre: [f(x)?, f(y)?, f(z)?],
+        centre: numbers(&format!("{x} {y} {z}"), USAGE)?,
         radius,
         capacity,
     })
@@ -572,10 +586,10 @@ impl Draft {
             "district" => self.district = Some(value.to_ascii_lowercase()),
             "price" => {
                 self.price = Some(num(value).and_then(|v| {
-                    if v > 0 {
+                    if (1..=MAX_PRICE).contains(&v) {
                         Ok(v)
                     } else {
-                        Err("price must be above 0".to_string())
+                        Err(format!("price must be 1 to {MAX_PRICE}"))
                     }
                 })?)
             }
@@ -589,12 +603,18 @@ impl Draft {
             }
             "garage" => {
                 self.garage = num(value).and_then(|v| {
-                    u32::try_from(v).map_err(|_| "garage cannot be negative".to_string())
+                    u32::try_from(v)
+                        .ok()
+                        .filter(|v| *v <= MAX_SLOTS)
+                        .ok_or_else(|| format!("garage is 0 to {MAX_SLOTS}"))
                 })?
             }
             "storage" => {
                 self.storage = num(value).and_then(|v| {
-                    u32::try_from(v).map_err(|_| "storage cannot be negative".to_string())
+                    u32::try_from(v)
+                        .ok()
+                        .filter(|v| *v <= MAX_SLOTS)
+                        .ok_or_else(|| format!("storage is 0 to {MAX_SLOTS}"))
                 })?
             }
             "features" => {
@@ -984,6 +1004,31 @@ stray 5
         for bad in ["rest 4", "rest -1", "rest", "rest high"] {
             assert_eq!(at(10, &format!("{bad}\n")), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn huge_numbers_are_refused_with_their_line() {
+        let max = i64::MAX;
+        for bad in [
+            format!("price {max}"),
+            format!("price {}", MAX_PRICE + 1),
+            format!("garage {}", MAX_SLOTS + 1),
+            format!("storage {}", MAX_SLOTS + 1),
+            format!("zone outdoor 0 0 0 5 {}", MAX_CAPACITY + 1),
+            "zone outdoor 0 0 0 1001 1".to_string(),
+            "zone outdoor 0 0 1e30 5 1".to_string(),
+            "entrance 100001 0 0".to_string(),
+            "door 0 -100001 0".to_string(),
+            "bounds 0 0 0 1 1 1e38".to_string(),
+        ] {
+            assert!(one(&format!("{bad}\n")).is_err(), "{bad}");
+            let p = validate(&format!("{BASE}{bad}\nend\n"));
+            assert!(p.iter().any(|x| x.line == 6), "{bad}: {p:?}");
+        }
+        let ok = format!(
+            "price {MAX_PRICE}\ngarage {MAX_SLOTS}\nstorage {MAX_SLOTS}\nzone garage 100000 -100000 0 1000 {MAX_CAPACITY}\n"
+        );
+        assert!(one(&ok).is_ok(), "the limits themselves are fine");
     }
 
     #[test]
