@@ -120,11 +120,13 @@ enum PendingMove {
     LeaveView,
     /// Out of an interrupted viewing after a load.
     Restore,
-    /// Fast travel; the fare is refunded if it fails.
+    /// Fast travel; the fare is refunded if it fails. `held`: the part of the fare written to
+    /// the file as owed back while the trip runs.
     Travel {
         id: String,
         fare: i64,
         now: Option<i64>,
+        held: i64,
     },
     /// Out of a home that was sold or lost.
     Outside,
@@ -256,11 +258,16 @@ impl Controller {
                     self.refuse(host, Refusal::DoorFailed);
                 }
             }
-            PendingMove::Travel { id, fare, now } => {
+            PendingMove::Travel {
+                id,
+                fare,
+                now,
+                held,
+            } => {
                 if ok {
-                    self.travel_done(host, &id, fare, now);
+                    self.travel_done(host, &id, fare, now, held);
                 } else {
-                    self.travel_failed(host, fare);
+                    self.travel_failed(host, fare, held);
                 }
             }
             PendingMove::Outside => {
@@ -1209,6 +1216,8 @@ impl Controller {
             self.say(host, Msg::TravelRefused(TravelRefusal::ChargeFailed));
             return Err(TravelRefusal::ChargeFailed);
         }
+        // owed back until the trip is done: a crash or a load during the move cannot lose it
+        let held = self.hold_fare(fare);
         let accepted = host.travel_to(door);
         match (accepted, accepted.then(|| host.move_state())) {
             (true, Some(MoveState::Busy)) => {
@@ -1217,36 +1226,59 @@ impl Controller {
                     id: id.to_string(),
                     fare,
                     now,
+                    held,
                 });
                 Ok(())
             }
             (true, Some(MoveState::Failed)) | (false, _) => {
-                self.travel_failed(host, fare);
+                self.travel_failed(host, fare, held);
                 Err(TravelRefusal::GameRefused)
             }
             _ => {
-                self.travel_done(host, id, fare, now);
+                self.travel_done(host, id, fare, now, held);
                 Ok(())
             }
         }
     }
 
+    /// Writes a charged fare to the file as owed back (retried by every tick once no move runs);
+    /// returns the part that was added (the total is capped).
+    fn hold_fare(&mut self, fare: i64) -> i64 {
+        if fare <= 0 {
+            return 0;
+        }
+        let before = self.state.refund_pending;
+        self.state.refund_pending = before.saturating_add(fare).min(persist::MAX_REFUND_PENDING);
+        self.save_state();
+        self.state.refund_pending - before
+    }
+
+    /// The trip is over: the fare is no longer owed back by it.
+    fn release_fare(&mut self, held: i64) {
+        self.state.refund_pending = (self.state.refund_pending - held).max(0);
+    }
+
     /// The game did not move the player: the fare goes back (or is kept to be paid back).
-    fn travel_failed(&mut self, host: &mut dyn Host, fare: i64) {
-        if fare > 0 && !host.credit(fare) {
-            // kept and retried by every tick, so the fare is never lost
-            self.state.refund_pending = self
-                .state
-                .refund_pending
-                .saturating_add(fare)
-                .min(persist::MAX_REFUND_PENDING);
+    fn travel_failed(&mut self, host: &mut dyn Host, fare: i64, held: i64) {
+        if fare > 0 && host.credit(fare) {
+            self.release_fare(held);
             self.save_state();
+        } else if fare > 0 {
+            // kept and retried by every tick, so the fare is never lost
             self.say(host, Msg::TravelRefundFailed { amount: fare });
         }
         self.say(host, Msg::TravelRefused(TravelRefusal::GameRefused));
     }
 
-    fn travel_done(&mut self, host: &mut dyn Host, id: &str, fare: i64, now: Option<i64>) {
+    fn travel_done(
+        &mut self,
+        host: &mut dyn Host,
+        id: &str,
+        fare: i64,
+        now: Option<i64>,
+        held: i64,
+    ) {
+        self.release_fare(held);
         if now.is_some() {
             self.state.last_travel = now;
         }
@@ -1339,10 +1371,11 @@ impl Controller {
         ok
     }
 
-    /// Credits a fast-travel fare whose refund the game refused earlier; silent until it works.
+    /// Credits a fast-travel fare whose refund the game refused earlier (or of a trip a crash
+    /// cut short); silent until it works, and never while a move runs.
     fn retry_refund(&mut self, host: &mut dyn Host) {
         let amount = self.state.refund_pending;
-        if amount > 0 && host.credit(amount) {
+        if amount > 0 && self.moving.is_none() && host.credit(amount) {
             self.state.refund_pending = 0;
             self.say(host, Msg::TravelRefunded { amount });
             self.save_state();
@@ -3256,6 +3289,60 @@ mod slow_moves {
             .notes
             .iter()
             .any(|n| n.contains("travelled to Hillside Villa")));
+    }
+
+    #[test]
+    fn the_fare_of_a_running_trip_is_in_the_file_so_a_crash_cannot_lose_it() {
+        let dir = std::env::temp_dir().join(format!("estates-trip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("estates-state.txt");
+        let mut c = controller(Some(path.clone()));
+        let text = catalog::SAMPLE.replace(
+            "bounds -320.0 400.0 50.0 -280.0 440.0 70.0\n",
+            "bounds -320.0 400.0 50.0 -280.0 440.0 70.0\ndoor -300.0 395.0 55.0\n",
+        );
+        c.catalog = catalog::parse(&text).0;
+        c.options.fast_travel_cost = 500;
+        let mut h = slow();
+        c.buy(&mut h, "villa_07", Payment::Cash).unwrap();
+        h.position = STREET;
+        let money = h.money;
+        c.travel(&mut h, "villa_07").unwrap();
+        // the game is still moving the player: the fare is owed back if this never ends
+        assert_eq!(controller(Some(path.clone())).state.refund_pending, 500);
+        c.tick(&mut h);
+        assert_eq!(h.money, money - 500, "not paid back while the trip runs");
+        h.finish_move(true);
+        c.tick(&mut h);
+        assert_eq!((h.money, c.state.refund_pending), (money - 500, 0));
+        assert_eq!(controller(Some(path.clone())).state.refund_pending, 0);
+        // a failed trip pays it back once and clears the file too
+        c.state.last_travel = None;
+        h.position = STREET;
+        c.travel(&mut h, "villa_07").unwrap();
+        h.finish_move(false);
+        c.tick(&mut h);
+        c.tick(&mut h);
+        assert_eq!((h.money, c.state.refund_pending), (money - 500, 0));
+        assert_eq!(controller(Some(path.clone())).state.refund_pending, 0);
+        // a crash during the trip: the next start pays the fare back
+        c.state.last_travel = None;
+        c.travel(&mut h, "villa_07").unwrap();
+        let mut after = controller(Some(path.clone()));
+        after.catalog = c.catalog.clone();
+        let mut fresh = FakeHost {
+            money: h.money,
+            position: STREET,
+            ..FakeHost::new()
+        };
+        after.tick(&mut fresh);
+        assert_eq!(
+            fresh.money,
+            money - 500,
+            "the fare came back after the crash"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
