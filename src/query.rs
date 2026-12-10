@@ -821,7 +821,7 @@ impl Query {
                 self.pending.push_front((n, format!("findb {ascii} 1")));
             }
             "note" => out.push(format!("Q{n} NOTE {}", words[1..].join(" "))),
-            "lt" => crate::livetest::submit(n, line),
+            "lt" => crate::livetest::submit(n, line, out),
             _ => out.push(format!("Q{n} unknown command: {line} (try `help`)")),
         }
     }

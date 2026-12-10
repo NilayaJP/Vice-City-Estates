@@ -498,6 +498,7 @@ fn start_estates(
         log.line(&l);
     }
     let Some(controller) = controller else {
+        estates::mark_no_catalog();
         return;
     };
     let purse = build_purse(log, cfg, funcs, globals, base)

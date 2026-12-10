@@ -8,6 +8,12 @@
 //! thread, so a delayed snapshot is also taken while the game's update rests (a pause menu).
 //! Numbers in `lt` lines are decimal.
 //!
+//! `lt enter ID go`, `lt leave ID go` and `lt furnish [ID] SET on|off go` go to the real estates
+//! host: the line is only queued ([`crate::estates::ask`]) and the thread that drives the mod runs
+//! it on its next frame, with follow-up lines after 1 s, 3 s, 10 s and a final one. They need
+//! `[estates] estates_enabled = on` and the catalog next to the DLL (ID is a catalog id); without
+//! them they refuse with one line.
+//!
 //! Nothing here knows the game: command names are keys of the private `[natives]` map, places
 //! come from the private `[layout]` section.
 
@@ -15,6 +21,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::estates::desk::HostAsk;
 use crate::fleet::Tracked;
 use crate::money::{Purse, Stack, BANK_MIN};
 use crate::natives::{Args, Handle};
@@ -77,8 +84,9 @@ pub enum Cmd {
     },
     Diff,
     Pause(Option<bool>),
-    /// Parsed but not built in this version (the reason).
-    NotBuilt(&'static str),
+    /// A request for the real estates host (`enter`, `leave`, `furnish`), queued for the thread
+    /// that drives the mod.
+    Host(HostAsk),
 }
 
 /// The arguments of a command that changes the game: exactly `n` of them, then `go`.
@@ -162,17 +170,37 @@ pub fn parse(words: &[&str]) -> Result<Cmd, String> {
             ["off"] => Ok(Cmd::Pause(Some(false))),
             _ => Err("`lt pause [on|off]`".into()),
         },
-        "enter" | "leave" => write_args(sub, rest, 1).map(|_| {
-            Cmd::NotBuilt("the host's enter/leave is not reachable from the query channel yet")
+        "enter" | "leave" => write_args(sub, rest, 1).map(|a| {
+            let id = a[0].to_string();
+            Cmd::Host(if sub == "enter" {
+                HostAsk::Enter(id)
+            } else {
+                HostAsk::Leave(id)
+            })
         }),
         "furnish" => {
-            let a = write_args(sub, rest, 2)?;
-            if !matches!(a[1], "on" | "off") {
-                return Err("`lt furnish SET on|off go`".into());
-            }
-            Ok(Cmd::NotBuilt(
-                "the host's furnishing is not reachable from the query channel yet",
-            ))
+            // `furnish SET on|off go` (the interior the player is in) or `furnish ID SET on|off go`
+            let usage = || "`lt furnish [ID] SET on|off go`: nothing done".to_string();
+            let a = match write_args(sub, rest, 2).or_else(|_| write_args(sub, rest, 3)) {
+                Ok(a) => a,
+                Err(e) if rest.last() != Some(&GO) => return Err(e),
+                Err(_) => return Err(usage()),
+            };
+            let (id, set, state) = match a.as_slice() {
+                [set, state] => (None, *set, *state),
+                [id, set, state] => (Some(id.to_string()), *set, *state),
+                _ => return Err(usage()),
+            };
+            let on = match state {
+                "on" => true,
+                "off" => false,
+                _ => return Err(usage()),
+            };
+            Ok(Cmd::Host(HostAsk::Furnish {
+                id,
+                set: set.to_string(),
+                on,
+            }))
         }
         _ => Err(format!("unknown probe `{sub}` (try `lt help`)")),
     }
@@ -184,7 +212,7 @@ pub const HELP: [&str; 7] = [
     "lt inv: item hashes with counts | lt fleetkey: fleet keys vs vehicle record ids | lt thread: frame threads",
     "lt snap A|B [SECONDS] | lt diff | lt pause [on|off]: candidate pause bytes (read by the logger thread)",
     "WRITES end with go: lt charge N go | lt credit N go (N 1..100 dollars) | lt hudrefresh go | lt skip H go (H 1..24)",
-    "not built yet: lt enter ID go | lt leave ID go | lt furnish SET on|off go",
+    "HOST (estates_enabled on, catalog ids) end with go: lt enter ID go | lt leave ID go | lt furnish [ID] SET on|off go",
     "numbers in lt lines are decimal",
 ];
 
@@ -574,7 +602,7 @@ impl LiveTest {
                 }
                 self.jobs.push((n, job, delay));
             }
-            Cmd::NotBuilt(why) => out.push(format!("Q{n} LT not built: {why}; nothing done")),
+            Cmd::Host(ask) => out.push(host_line(n, ask, crate::estates::ask)),
         }
     }
 
@@ -955,8 +983,45 @@ pub fn configure(
     }
 }
 
-/// An `lt` line from the query channel (run on the next call of [`on_frame`]).
-pub fn submit(n: usize, line: &str) {
+/// The answer to a host request: queued (the follow-up lines come from the estates frame) or why
+/// not. `ask` only queues; it never runs the host on the calling thread.
+fn host_line(
+    n: usize,
+    ask: HostAsk,
+    queue: impl FnOnce(usize, HostAsk) -> Result<String, String>,
+) -> String {
+    let what = ask.label();
+    match queue(n, ask) {
+        Ok(s) => format!("Q{n} LT {what}: {s}"),
+        Err(e) => format!("Q{n} LT {what} {e}"),
+    }
+}
+
+/// The answer to an `lt enter/leave/furnish` line, handled at once on the query channel's thread
+/// (they need no frame of the experiments, only the estates host's queue); `None` for the others.
+fn route(
+    n: usize,
+    line: &str,
+    queue: impl FnOnce(usize, HostAsk) -> Result<String, String>,
+) -> Option<String> {
+    let words: Vec<&str> = line.split_whitespace().skip(1).collect();
+    if !matches!(words.first(), Some(&("enter" | "leave" | "furnish"))) {
+        return None;
+    }
+    Some(match parse(&words) {
+        Ok(Cmd::Host(ask)) => host_line(n, ask, queue),
+        Ok(_) => format!("Q{n} LT not a host request"),
+        Err(e) => format!("Q{n} LT {e}"),
+    })
+}
+
+/// An `lt` line from the query channel: a host request is queued for the estates frame at once
+/// (its answer goes to `out`), every other probe runs on the next call of [`on_frame`].
+pub fn submit(n: usize, line: &str, out: &mut Vec<String>) {
+    if let Some(l) = route(n, line, crate::estates::ask) {
+        out.push(l);
+        return;
+    }
     if let Ok(mut q) = INBOX.lock() {
         if q.len() < 64 {
             q.push_back((n, line.to_owned()));
@@ -1225,15 +1290,72 @@ mod tests {
         assert_eq!(parse(&["credit", "100", "go"]), Ok(Cmd::Credit(100)));
         assert_eq!(parse(&["hudrefresh", "go"]), Ok(Cmd::HudRefresh));
         assert_eq!(parse(&["skip", "24", "go"]), Ok(Cmd::Skip(24)));
-        assert!(matches!(
+        assert_eq!(
             parse(&["enter", "loft_01", "go"]),
-            Ok(Cmd::NotBuilt(_))
-        ));
-        assert!(matches!(
+            Ok(Cmd::Host(HostAsk::Enter("loft_01".into())))
+        );
+        assert_eq!(
+            parse(&["leave", "loft_01", "go"]),
+            Ok(Cmd::Host(HostAsk::Leave("loft_01".into())))
+        );
+        assert_eq!(
             parse(&["furnish", "1234ABCD", "off", "go"]),
-            Ok(Cmd::NotBuilt(_))
-        ));
-        assert!(parse(&["furnish", "1234ABCD", "maybe", "go"]).is_err());
+            Ok(Cmd::Host(HostAsk::Furnish {
+                id: None,
+                set: "1234ABCD".into(),
+                on: false
+            }))
+        );
+        assert_eq!(
+            parse(&["furnish", "loft_01", "1234ABCD", "on", "go"]),
+            Ok(Cmd::Host(HostAsk::Furnish {
+                id: Some("loft_01".into()),
+                set: "1234ABCD".into(),
+                on: true
+            }))
+        );
+        for bad in [
+            "furnish 1234ABCD maybe go",
+            "furnish go",
+            "furnish a b c d go",
+            "enter go",
+            "enter a b go",
+            "leave a go now",
+        ] {
+            let w: Vec<&str> = bad.split_whitespace().collect();
+            assert!(parse(&w).is_err(), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn host_requests_are_answered_on_the_query_thread_and_only_queued() {
+        let mut asked = Vec::new();
+        let mut queue = |n: usize, a: HostAsk| {
+            asked.push((n, a));
+            Ok("queued".to_string())
+        };
+        assert_eq!(
+            route(4, "lt enter house_a go", &mut queue),
+            Some("Q4 LT enter house_a: queued".into())
+        );
+        assert_eq!(
+            route(5, "lt furnish 0000BEEF on go", &mut queue),
+            Some("Q5 LT furnish 0000BEEF on: queued".into())
+        );
+        // without go nothing is asked
+        let l = route(6, "lt leave house_a", &mut queue).unwrap();
+        assert!(l.starts_with("Q6 LT `lt leave` changes the game"), "{l}");
+        // other probes wait for the frame of the experiments
+        assert_eq!(route(7, "lt money", &mut queue), None);
+        assert_eq!(route(8, "lt", &mut queue), None);
+        assert_eq!(asked.len(), 2);
+        let refused = route(9, "lt leave house_a go", |_, _| {
+            Err("refused: [estates] estates_enabled is off".to_string())
+        });
+        assert_eq!(
+            refused,
+            Some("Q9 LT leave house_a refused: [estates] estates_enabled is off".into())
+        );
     }
 
     #[test]
@@ -1608,7 +1730,11 @@ mod tests {
         );
         assert_eq!(out.len(), HELP.len() + 2);
         assert!(out[HELP.len()].starts_with("Q2 LT unknown probe"));
-        assert!(out[HELP.len() + 1].starts_with("Q3 LT not built"));
+        // the test process never starts the estates feature: the host refuses in one line
+        assert_eq!(
+            out[HELP.len() + 1],
+            "Q3 LT enter x refused: [estates] estates_enabled is off, the host does not run; nothing done"
+        );
     }
 
     #[test]

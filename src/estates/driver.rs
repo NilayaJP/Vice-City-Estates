@@ -74,6 +74,11 @@ impl Driver {
         }
     }
 
+    /// The controller (read only: the live-test desk looks up catalog ids and the mod's moves).
+    pub fn controller(&self) -> &Controller {
+        &self.controller
+    }
+
     pub fn menu_open(&self) -> bool {
         self.menu.is_open()
     }

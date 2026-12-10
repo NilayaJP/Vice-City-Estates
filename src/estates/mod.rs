@@ -6,15 +6,20 @@
 //! `estates-properties.txt` (the catalog), `estates.ini` (the player's options) and
 //! `estates-state.txt` (the mod's own save file, written atomically by `core::persist`). Without
 //! a catalog the feature stays idle.
+//!
+//! The live-test probes reach the real host only through [`ask`]: a request is queued, and the
+//! thread that drives the mod serves it on its next frame ([`desk`]).
 
+pub mod desk;
 pub mod driver;
 pub mod host;
 pub mod mover;
 pub mod pool;
 pub mod settings;
 
+use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering::Relaxed};
 use std::sync::{Mutex, TryLockError};
 use std::time::Instant;
 
@@ -23,6 +28,7 @@ use crate::core::{catalog, options};
 use crate::gate::{Gate, GateMem, Resolver};
 use crate::menu_view::Assets;
 use crate::overlay_menu::{Display, KeyReader, OverlayMenu};
+use desk::{Desk, HostAsk, Scene};
 use driver::{Driver, Frame, Guard, MenuParts};
 use host::GameHost;
 
@@ -50,6 +56,8 @@ struct Inner {
     settings: settings::Settings,
     start: Instant,
     out: Vec<String>,
+    /// The live-test probes' requests for the host (`lt enter/leave/furnish`).
+    desk: Desk,
 }
 
 impl Inner {
@@ -59,6 +67,18 @@ impl Inner {
         self.host.begin(now);
         let ready = self.host.ready();
         let paused = self.host.paused();
+        for (n, ask) in take_asks(&ASKS) {
+            let controller = self.driver.controller();
+            let scene = Scene {
+                catalog: &controller.catalog,
+                now,
+                ready,
+                mod_moving: controller.moving(),
+                menu_open: self.driver.menu_open(),
+            };
+            self.desk
+                .serve(n, ask, &scene, &mut self.host, &mut self.out);
+        }
         let down = |vk: i32| crate::win::key_down(vk);
         let frame = Frame {
             now,
@@ -82,12 +102,14 @@ impl Inner {
         self.driver
             .step(frame, &mut self.host, parts, &mut self.out);
         self.host.drive();
+        self.desk.step(&mut self.host, now, &mut self.out);
         self.out.extend(self.display.take_log());
     }
 
     /// After an error: a running move is stopped, the menu is hidden and the input given back.
     fn release(&mut self) {
         self.host.abort_move();
+        self.desk.abort(&mut self.out);
         let parts = MenuParts {
             gate: &mut self.gate,
             mem: self.gate_mem.as_mut(),
@@ -105,6 +127,72 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 /// The thread that drives the mod (the first one that ran the frame hook; 0: none yet).
 static FRAME_THREAD: AtomicU32 = AtomicU32::new(0);
 static OTHER_THREAD_TOLD: AtomicBool = AtomicBool::new(false);
+/// Where the feature is: [`OFF`], [`NO_CATALOG`] or [`ON`].
+static STATUS: AtomicU8 = AtomicU8::new(OFF);
+/// The live-test requests waiting for the mod's frame thread.
+static ASKS: Mutex<VecDeque<(usize, HostAsk)>> = Mutex::new(VecDeque::new());
+
+const OFF: u8 = 0;
+const NO_CATALOG: u8 = 1;
+const ON: u8 = 2;
+/// Live-test requests kept waiting at most.
+const ASKS_MAX: usize = 8;
+
+/// The feature was switched on but found no catalog (the live-test requests say so).
+pub(crate) fn mark_no_catalog() {
+    STATUS.store(NO_CATALOG, Relaxed);
+}
+
+/// Queues a live-test request (`lt enter/leave/furnish`) for the real host. Called from the
+/// query channel: it never touches the host; the thread that drives the mod serves the request on
+/// its next frame, inside the mod's panic guard. `Ok` is the line that says it was queued.
+pub(crate) fn ask(n: usize, ask: HostAsk) -> Result<String, String> {
+    admit(STATUS.load(Relaxed), STOPPED.load(Relaxed), &ASKS, n, ask)
+}
+
+fn admit(
+    status: u8,
+    stopped: bool,
+    queue: &Mutex<VecDeque<(usize, HostAsk)>>,
+    n: usize,
+    ask: HostAsk,
+) -> Result<String, String> {
+    match status {
+        OFF => {
+            return Err(
+                "refused: [estates] estates_enabled is off, the host does not run; nothing done"
+                    .into(),
+            )
+        }
+        NO_CATALOG => {
+            return Err(format!(
+                "refused: no {CATALOG_FILE} next to the DLL (the catalog names the property ids), the host is idle; nothing done"
+            ))
+        }
+        _ => {}
+    }
+    if stopped {
+        return Err("refused: the estates feature stopped after an error; nothing done".into());
+    }
+    let Ok(mut q) = queue.lock() else {
+        return Err("refused: the request queue is broken; nothing done".into());
+    };
+    if q.len() >= ASKS_MAX {
+        return Err(format!(
+            "refused: {ASKS_MAX} requests are already waiting; nothing done"
+        ));
+    }
+    q.push_back((n, ask));
+    Ok("queued for the mod's frame thread (answer on its next frame)".into())
+}
+
+/// The waiting requests (none while another thread holds the queue: next frame).
+fn take_asks(queue: &Mutex<VecDeque<(usize, HostAsk)>>) -> Vec<(usize, HostAsk)> {
+    queue
+        .try_lock()
+        .map(|mut q| q.drain(..).collect())
+        .unwrap_or_default()
+}
 
 /// Lines kept for the logger thread at most. If it stopped (its own error ends it and nothing
 /// restarts it), the oldest lines are dropped instead of the buffer growing.
@@ -242,9 +330,11 @@ pub fn start(host: GameHost, controller: Controller, setup: Setup) {
                 settings: setup.settings,
                 start: Instant::now(),
                 out: Vec::new(),
+                desk: Desk::default(),
             },
             guard: Guard::default(),
         });
+        STATUS.store(ON, Relaxed);
     }
 }
 
@@ -396,6 +486,69 @@ mod tests {
         assert!(!frame_thread(&cell, &warned, 9, &mut out));
         assert_eq!(out.len(), 2, "the other thread is told once: {out:?}");
         assert!(frame_thread(&cell, &warned, 7, &mut out));
+    }
+
+    #[test]
+    fn host_requests_are_refused_unless_the_host_runs() {
+        let q = Mutex::new(VecDeque::new());
+        let a = || HostAsk::Enter("house_a".into());
+        let off = admit(OFF, false, &q, 1, a()).unwrap_err();
+        assert!(off.contains("estates_enabled is off"), "{off}");
+        let none = admit(NO_CATALOG, false, &q, 2, a()).unwrap_err();
+        assert!(none.contains(CATALOG_FILE), "{none}");
+        let stopped = admit(ON, true, &q, 3, a()).unwrap_err();
+        assert!(stopped.contains("stopped after an error"), "{stopped}");
+        assert!(q.lock().unwrap().is_empty());
+        for n in 0..ASKS_MAX {
+            assert!(admit(ON, false, &q, n, a()).unwrap().contains("queued"));
+        }
+        assert!(admit(ON, false, &q, 99, a())
+            .unwrap_err()
+            .contains("already waiting"));
+        assert_eq!(take_asks(&q).len(), ASKS_MAX);
+        assert!(take_asks(&q).is_empty());
+    }
+
+    #[test]
+    fn a_request_from_another_thread_is_only_queued_until_the_frame_serves_it() {
+        use crate::core::controller::tests::{controller, FakeHost};
+        static Q: Mutex<VecDeque<(usize, HostAsk)>> = Mutex::new(VecDeque::new());
+        let mut h = FakeHost::new();
+        h.async_moves = true;
+        // the query channel's thread only queues
+        std::thread::spawn(|| admit(ON, false, &Q, 5, HostAsk::Enter("loft_01".into())))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(
+            h.queued.is_none(),
+            "the host is not touched by the asking thread"
+        );
+        // a queue held by the other side is not waited for: next frame
+        {
+            let _held = Q.lock().unwrap();
+            assert!(take_asks(&Q).is_empty());
+        }
+        let c = controller(None);
+        let mut desk = Desk::default();
+        let mut out = Vec::new();
+        for (n, ask) in take_asks(&Q) {
+            let scene = Scene {
+                catalog: &c.catalog,
+                now: 0,
+                ready: true,
+                mod_moving: false,
+                menu_open: false,
+            };
+            desk.serve(n, ask, &scene, &mut h, &mut out);
+        }
+        assert_eq!(
+            h.queued,
+            Some(crate::core::controller::tests::FakeMove::Enter(
+                "sample_loft_room".into()
+            ))
+        );
+        assert!(out[0].starts_with("Q5 LT enter loft_01"), "{out:?}");
     }
 
     #[test]
