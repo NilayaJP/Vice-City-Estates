@@ -332,7 +332,7 @@ fn sale_lines(
     id: &str,
     l: Lang,
 ) {
-    let Ok(s) = c.sale_quote(id, None) else {
+    let Ok(s) = c.sale_quote(host, id, None) else {
         items.push((
             tr(l, "You do not own it", "Sie gehört dir nicht"),
             Next::Info,
@@ -383,7 +383,7 @@ fn sale_lines(
             ),
             Next::Info,
         ));
-        if let Ok(s) = c.sale_quote(id, Some(o.price)) {
+        if let Ok(s) = c.sale_quote(host, id, Some(o.price)) {
             numbers(items, &s);
             items.push((
                 tr(l, "Accept the offer", "Angebot annehmen"),
@@ -690,7 +690,7 @@ impl Menu {
                             Next::Tenant(id.clone()),
                         ));
                     }
-                    if let Ok(s) = c.sale_quote(&id, None) {
+                    if let Ok(s) = c.sale_quote(host, &id, None) {
                         items.push((
                             tr(
                                 l,

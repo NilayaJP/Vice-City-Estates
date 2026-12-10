@@ -25,11 +25,18 @@ pub fn purchase_price(
     progress_percent: u32,
     market_milli: i32,
 ) -> i64 {
-    let progress = i64::from(progress_percent.min(100));
-    let scaled = base * i64::from(options.price_percent) / 100;
+    list_price(base, options.price_percent, progress_percent, market_milli)
+}
+
+/// [`purchase_price`] with the price level given directly (the sale value uses it too, so a
+/// home never sells above what the same options ask for it). Counted in `i128`, never
+/// negative, at most `i64::MAX`.
+pub fn list_price(base: i64, price_percent: u32, progress_percent: u32, market_milli: i32) -> i64 {
+    let progress = i128::from(progress_percent.min(100));
+    let scaled = i128::from(base) * i128::from(price_percent) / 100;
     let scaled = scaled * (100 + progress / 2) / 100;
-    let scaled = scaled * i64::from(market_milli) / 1000;
-    (scaled + 5) / 10 * 10
+    let scaled = scaled * i128::from(market_milli) / 1000;
+    ((scaled + 5) / 10 * 10).clamp(0, i128::from(i64::MAX)) as i64
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

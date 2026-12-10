@@ -9,7 +9,7 @@
 use super::calendar::GameDate;
 use super::catalog::{self, Catalog, Property};
 use super::economy::{self, Loan, RunningCosts};
-use super::market::Market;
+use super::market::{self, Market};
 use super::offers::Offer;
 use super::options::Options;
 use super::storage::{Capacity, Goods, Stash, MAX_CUSTODY_ENTRIES};
@@ -197,6 +197,30 @@ pub struct LeaseEnd {
 pub enum WorkKind {
     Upgrade(&'static str),
     Renovation,
+}
+
+/// The options that scale prices, so a home never sells above what the same options ask for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValueScale {
+    /// The `price_percent` option.
+    pub price_percent: u32,
+    /// The player's progress, 0 to 100.
+    pub progress: u32,
+}
+
+impl ValueScale {
+    /// Catalog prices as they are.
+    pub const NEUTRAL: ValueScale = ValueScale {
+        price_percent: 100,
+        progress: 0,
+    };
+
+    pub fn new(options: &Options, progress: u32) -> ValueScale {
+        ValueScale {
+            price_percent: options.price_percent,
+            progress,
+        }
+    }
 }
 
 /// A checked upgrade level: charge `cost`, then `commit_level`.
@@ -704,11 +728,17 @@ impl State {
         self.leases.retain(|l| l.id != end.id);
     }
 
-    /// What an owned home is worth on the market today: the catalog price times the district's
-    /// market index, reduced for a poor condition, plus what old-style upgrades give back, half
-    /// of the money spent on upgrade levels and the comfort bonus. Never negative, at most
-    /// [`MAX_VALUE`].
-    pub fn market_value(&self, catalog: &Catalog, id: &str) -> Result<i64, Refusal> {
+    /// What an owned home is worth on the market today: what the same options would ask for it
+    /// ([`economy::list_price`]: catalog price, price level, progress, the district's market
+    /// index), reduced for a poor condition (never above that price), plus what old-style
+    /// upgrades give back and the upgrade bonus (at most what the upgrades cost). Never
+    /// negative, at most [`MAX_VALUE`].
+    pub fn market_value(
+        &self,
+        catalog: &Catalog,
+        id: &str,
+        scale: ValueScale,
+    ) -> Result<i64, Refusal> {
         let o = self.owned(id).ok_or(Refusal::NotOwned)?;
         let p = catalog.get(id).ok_or(Refusal::UnknownProperty)?;
         let resale: i128 = o
@@ -722,21 +752,28 @@ impl State {
             })
             .sum();
         let resale = resale.clamp(0, i128::from(MAX_VALUE)) as i64;
-        let value = economy::sale_value(
+        let list = economy::list_price(
             p.base_price,
+            scale.price_percent,
+            scale.progress,
             self.market.get(&p.district),
-            o.condition,
-            resale,
         );
+        let value = economy::sale_value(list, market::NEUTRAL, o.condition, resale);
         let bonus = self
             .improvements(id)
             .map_or(0, |i| upgrades::value_bonus(p.base_price, i));
         Ok(value.saturating_add(bonus).clamp(0, MAX_VALUE))
     }
 
-    /// Checks a sale at the standard agent's cut (the bank's forced sale uses this too).
+    /// Checks a sale at the standard agent's cut and neutral prices (100 percent, no progress).
     pub fn prepare_sell(&self, catalog: &Catalog, id: &str) -> Result<Sale, Refusal> {
-        self.prepare_sale(catalog, id, economy::BROKER_PERCENT, None)
+        self.prepare_sale(
+            catalog,
+            id,
+            ValueScale::NEUTRAL,
+            economy::BROKER_PERCENT,
+            None,
+        )
     }
 
     /// Checks a sale: what the property fetches (its market value, or `price` when a buyer's
@@ -746,13 +783,14 @@ impl State {
         &self,
         catalog: &Catalog,
         id: &str,
+        scale: ValueScale,
         fee_percent: i64,
         price: Option<i64>,
     ) -> Result<Sale, Refusal> {
         let o = self.owned(id).ok_or(Refusal::NotOwned)?;
         let value = match price {
             Some(p) => p.clamp(0, MAX_VALUE),
-            None => self.market_value(catalog, id)?,
+            None => self.market_value(catalog, id, scale)?,
         };
         let fee = economy::broker_fee_at(value, fee_percent);
         let payoff = o.loan.map_or(0, |l| l.left.max(0));
@@ -977,8 +1015,18 @@ impl State {
     /// The payout of a pending forced sale (`None` if there is none): credit it, then
     /// `commit_forced_sale`.
     pub fn prepare_forced_sale(&self, catalog: &Catalog, id: &str) -> Option<i64> {
+        self.prepare_forced_sale_at(catalog, id, ValueScale::NEUTRAL)
+    }
+
+    /// [`State::prepare_forced_sale`] at the player's price level and progress.
+    pub fn prepare_forced_sale_at(
+        &self,
+        catalog: &Catalog,
+        id: &str,
+        scale: ValueScale,
+    ) -> Option<i64> {
         self.in_forced_sale(id)
-            .then(|| self.forced_sale_payout(catalog, id))
+            .then(|| self.forced_sale_payout(catalog, id, scale))
     }
 
     pub fn commit_forced_sale(&mut self, id: &str) {
@@ -990,16 +1038,17 @@ impl State {
 
     /// What the bank pays an evicted owner: the sale value minus the loan and the agent's cut.
     /// A property missing from the catalog is valued at its purchase price and condition.
-    fn forced_sale_payout(&self, catalog: &Catalog, id: &str) -> i64 {
-        let (value, debt) = match self.prepare_sell(catalog, id) {
-            Ok(sale) => (sale.value, sale.payoff),
-            Err(_) => self.owned(id).map_or((0, 0), |o| {
-                (
-                    economy::sale_value(o.bought_price, 1000, o.condition, 0),
-                    o.loan.map_or(0, |l| l.left),
-                )
-            }),
-        };
+    fn forced_sale_payout(&self, catalog: &Catalog, id: &str, scale: ValueScale) -> i64 {
+        let (value, debt) =
+            match self.prepare_sale(catalog, id, scale, economy::BROKER_PERCENT, None) {
+                Ok(sale) => (sale.value, sale.payoff),
+                Err(_) => self.owned(id).map_or((0, 0), |o| {
+                    (
+                        economy::sale_value(o.bought_price, 1000, o.condition, 0),
+                        o.loan.map_or(0, |l| l.left),
+                    )
+                }),
+            };
         economy::eviction_payout(value, debt)
     }
 
@@ -1069,7 +1118,7 @@ impl State {
         let n = o.arrears;
         if n > economy::GRACE_MONTHS {
             // prepared only: the game side credits the payout, then `commit_forced_sale`
-            let payout = self.forced_sale_payout(catalog, &bill.id);
+            let payout = self.forced_sale_payout(catalog, &bill.id, ValueScale::NEUTRAL);
             return Settled::ForcedSale {
                 id: bill.id.clone(),
                 payout,

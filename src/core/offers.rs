@@ -24,15 +24,10 @@ pub struct Offer {
 }
 
 impl Offer {
-    /// The day it was made.
-    pub fn made(&self) -> i64 {
-        self.expires.saturating_sub(VALID_DAYS - 1)
-    }
-
-    /// Open on `today` (a day count): from the day it was made to its last day. A clock that
-    /// went back to before the offer does not see it.
+    /// Open on `today` (a day count): until its last day. A clock that went back (an older game
+    /// save) keeps it open; it still ends on its last day.
     pub fn open_on(&self, today: i64) -> bool {
-        (self.made()..=self.expires).contains(&today)
+        today <= self.expires
     }
 
     /// Lapsed: `today` is after its last day.
@@ -86,7 +81,7 @@ mod flow {
     use crate::core::market;
     use crate::core::menu::{Key, Menu};
     use crate::core::parking::Tracked;
-    use crate::core::state::{Payment, Refusal, Viewing, MAX_VALUE};
+    use crate::core::state::{Payment, Refusal, ValueScale, Viewing, MAX_VALUE};
     use crate::core::upgrades::Kind;
 
     fn at(c: &Controller, h: &mut FakeHost, id: &str) {
@@ -114,6 +109,138 @@ mod flow {
         m.screen(c, h).lines.into_iter().map(|l| l.text).collect()
     }
 
+    fn temp_path(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let d = std::env::temp_dir().join(format!("estates-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("estates-state.txt");
+        (d, path)
+    }
+
+    #[test]
+    fn a_crash_after_the_credit_finds_the_home_sold_in_the_file() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let (d, path) = temp_path("crash-sale");
+        let mut c = controller(Some(path.clone()));
+        let mut h = FakeHost::new();
+        c.buy(&mut h, "penthouse_02", Payment::Cash).unwrap();
+        h.interior = Some("sample_penthouse_room".into());
+        h.position = [0.0, 0.0, 120.0];
+        h.crash_on_move = true;
+        let money = h.money;
+        let crashed = catch_unwind(AssertUnwindSafe(|| c.sell(&mut h, "penthouse_02")));
+        assert!(
+            crashed.is_err(),
+            "the fake game crashed while moving the player"
+        );
+        assert!(h.money > money, "the net was credited before");
+        let again = controller(Some(path.clone()));
+        assert!(again.state.owned.is_empty(), "the file says sold");
+        let _ = std::fs::remove_dir_all(&d);
+
+        // the bank's forced sale: the payout is credited, then the game crashes
+        let (d, path) = temp_path("crash-forced");
+        let mut c = controller(Some(path.clone()));
+        let mut h = FakeHost::new();
+        c.buy(&mut h, "penthouse_02", Payment::Cash).unwrap();
+        c.tick(&mut h);
+        h.refuse_charge = true;
+        for month in 6..=8 {
+            date(&mut h, 2026, month, 2);
+            c.tick(&mut h);
+        }
+        assert_eq!(c.state.owned[0].arrears, 3);
+        h.interior = Some("sample_penthouse_room".into());
+        h.crash_on_move = true;
+        date(&mut h, 2026, 9, 2);
+        let money = h.money;
+        let crashed = catch_unwind(AssertUnwindSafe(|| c.tick(&mut h)));
+        assert!(crashed.is_err());
+        assert!(h.money > money, "the payout was credited before");
+        let again = controller(Some(path.clone()));
+        assert!(
+            again.state.owned.is_empty(),
+            "the file says sold by the bank"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn buying_and_selling_at_once_never_profits_from_the_price_options() {
+        for pct in [25, 100, 400] {
+            let (mut c, mut h) = (controller(None), FakeHost::new());
+            c.options.price_percent = pct;
+            c.options.broker_fee_percent = 0;
+            h.money = 100_000_000;
+            c.buy(&mut h, "villa_07", Payment::Cash).unwrap();
+            let paid = 100_000_000 - h.money;
+            c.state.owned[0].condition = 1000;
+            at(&c, &mut h, "villa_07");
+            let q = c.sale_quote(&mut h, "villa_07", None).unwrap();
+            assert_eq!(
+                q.net, paid,
+                "at {pct} percent: back what was paid, not more"
+            );
+            // the progress markup counts the same way on both sides
+            let scale = ValueScale {
+                price_percent: pct,
+                progress: 100,
+            };
+            let ask = c
+                .state
+                .quote(&c.catalog, &c.options, "villa_07", 100)
+                .unwrap()
+                .price;
+            assert_eq!(c.state.market_value(&c.catalog, "villa_07", scale), Ok(ask));
+            // a worse condition is worth less than the price
+            c.state.owned[0].condition = 500;
+            assert!(c.sale_quote(&mut h, "villa_07", None).unwrap().net < paid);
+        }
+    }
+
+    #[test]
+    fn a_rising_market_still_pays() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.options.broker_fee_percent = 0;
+        let money = h.money;
+        c.buy(&mut h, "villa_07", Payment::Cash).unwrap();
+        let paid = money - h.money;
+        c.state.owned[0].condition = 1000;
+        c.state.market.set("hills", 1_500);
+        at(&c, &mut h, "villa_07");
+        let before = h.money;
+        c.sell(&mut h, "villa_07").unwrap();
+        assert_eq!(h.money - before, paid * 3 / 2, "50 percent up");
+    }
+
+    #[test]
+    fn upgrades_never_sell_for_more_than_they_cost_at_any_cost_option() {
+        for pct in [10, 100, 300] {
+            let (mut c, mut h) = (controller(None), FakeHost::new());
+            c.options.upgrade_cost_percent = pct;
+            h.money = 100_000_000;
+            c.buy(&mut h, "villa_07", Payment::Cash).unwrap();
+            at(&c, &mut h, "villa_07");
+            let scale = c.value_scale(&mut h);
+            let before = c.state.market_value(&c.catalog, "villa_07", scale).unwrap();
+            let money = h.money;
+            for _ in 0..3 {
+                c.upgrade_level(&mut h, "villa_07", Kind::Comfort).unwrap();
+                c.upgrade_level(&mut h, "villa_07", Kind::Alarm).unwrap();
+            }
+            let spent = money - h.money;
+            let after = c.state.market_value(&c.catalog, "villa_07", scale).unwrap();
+            assert!(
+                after - before <= spent,
+                "{pct}: {} > {spent}",
+                after - before
+            );
+            assert!(
+                after - before >= spent / 2,
+                "{pct}: at least half comes back"
+            );
+        }
+    }
     #[test]
     fn the_value_is_market_price_and_half_the_upgrade_spend() {
         let (mut c, mut h) = (controller(None), FakeHost::new());
@@ -121,28 +248,40 @@ mod flow {
         at(&c, &mut h, "loft_01");
         c.state.market.set("downtown", 1_200);
         // condition 800: 350,000 x 1.2 x 0.9
-        assert_eq!(c.state.market_value(&c.catalog, "loft_01"), Ok(378_000));
+        assert_eq!(
+            c.state
+                .market_value(&c.catalog, "loft_01", ValueScale::NEUTRAL),
+            Ok(378_000)
+        );
         let money = h.money;
         c.upgrade_level(&mut h, "loft_01", Kind::Alarm).unwrap();
         let cost = money - h.money;
         assert_eq!(
-            c.state.market_value(&c.catalog, "loft_01"),
+            c.state
+                .market_value(&c.catalog, "loft_01", ValueScale::NEUTRAL),
             Ok(378_000 + cost / 2)
         );
         // the confirm numbers follow the broker option
-        let q = c.sale_quote("loft_01", None).unwrap();
+        let q = c.sale_quote(&mut h, "loft_01", None).unwrap();
         assert_eq!((q.value, q.payoff), (378_000 + cost / 2, 0));
         assert_eq!(q.fee, q.value * 3 / 100);
         assert_eq!(q.net, q.value - q.fee);
         c.options.broker_fee_percent = 0;
-        assert_eq!(c.sale_quote("loft_01", None).unwrap().fee, 0);
+        assert_eq!(c.sale_quote(&mut h, "loft_01", None).unwrap().fee, 0);
         c.options.broker_fee_percent = 10;
-        assert_eq!(c.sale_quote("loft_01", None).unwrap().fee, q.value / 10);
+        assert_eq!(
+            c.sale_quote(&mut h, "loft_01", None).unwrap().fee,
+            q.value / 10
+        );
         c.options.broker_fee_percent = 1_000; // set by hand past the range
-        assert_eq!(c.sale_quote("loft_01", None).unwrap().fee, q.value / 10);
+        assert_eq!(
+            c.sale_quote(&mut h, "loft_01", None).unwrap().fee,
+            q.value / 10
+        );
         // a renter's spend never counts, and only owners have a value
         assert_eq!(
-            c.state.market_value(&c.catalog, "boat_05"),
+            c.state
+                .market_value(&c.catalog, "boat_05", ValueScale::NEUTRAL),
             Err(Refusal::NotOwned)
         );
     }
@@ -165,9 +304,12 @@ mod flow {
             imp.levels.set(Kind::Comfort, 3);
         });
         c.state.owned[0].upgrades = vec!["furnishing_premium".into(), "garage_extension".into()];
-        let v = c.state.market_value(&c.catalog, "loft_01").unwrap();
+        let v = c
+            .state
+            .market_value(&c.catalog, "loft_01", ValueScale::NEUTRAL)
+            .unwrap();
         assert_eq!(v, MAX_VALUE);
-        let q = c.sale_quote("loft_01", None).unwrap();
+        let q = c.sale_quote(&mut h, "loft_01", None).unwrap();
         assert!(q.net > 0 && q.net <= MAX_VALUE);
         // the floor and a wreck: still worth something, never negative
         c.catalog.properties[i].base_price = 1;
@@ -175,11 +317,14 @@ mod flow {
         c.state.owned[0].condition = 0;
         c.state.improvements.clear();
         c.state.owned[0].upgrades.clear();
-        let v = c.state.market_value(&c.catalog, "loft_01").unwrap();
+        let v = c
+            .state
+            .market_value(&c.catalog, "loft_01", ValueScale::NEUTRAL)
+            .unwrap();
         assert!((0..=1).contains(&v), "{v}");
         // a huge loan: the net is zero, not negative, and nothing overflows
         c.state.owned[0].loan = Some(economy::Loan::new(i64::MAX, 600, 12));
-        let q = c.sale_quote("loft_01", Some(i64::MAX)).unwrap();
+        let q = c.sale_quote(&mut h, "loft_01", Some(i64::MAX)).unwrap();
         assert_eq!((q.value, q.net), (MAX_VALUE, 0));
         assert_eq!(economy::sale_net(i64::MAX, i64::MIN, i64::MIN), i64::MAX);
         assert_eq!(
@@ -385,7 +530,10 @@ mod flow {
             .collect();
         assert_eq!(told.len(), 1, "{:?}", h.notes);
         assert!(told[0].contains("2027-01-30"), "{}", told[0]);
-        let value = c.state.market_value(&c.catalog, "loft_01").unwrap();
+        let value = c
+            .state
+            .market_value(&c.catalog, "loft_01", ValueScale::NEUTRAL)
+            .unwrap();
         assert!(
             o.price * 100 >= value * 89 && o.price * 100 <= value * 111,
             "{o:?} {value}"
@@ -399,7 +547,7 @@ mod flow {
         select(&mut m, &mut c, &mut h, "Sell (you get");
         let s = texts(&m, &c, &mut h).join("|");
         assert!(s.contains("Buyer's offer until 2027-01-30:"), "{s}");
-        let want = c.sale_quote("loft_01", Some(o.price)).unwrap().net;
+        let want = c.sale_quote(&mut h, "loft_01", Some(o.price)).unwrap().net;
         let money = h.money;
         select(&mut m, &mut c, &mut h, "Accept the offer");
         assert_eq!(h.money - money, want);
@@ -453,23 +601,52 @@ mod flow {
     }
 
     #[test]
-    fn a_clock_that_goes_back_drops_the_offer_quietly_and_makes_none() {
+    fn a_clock_that_goes_back_keeps_the_offer_and_makes_no_new_one() {
         let (mut c, mut h) = offered();
         date(&mut h, 2027, 1, 5);
         c.tick(&mut h);
-        assert!(c.state.offer.is_some());
+        let offer = c.state.offer.clone().expect("January's offer");
         let notes = h.notes.len();
-        // an older game save from before the offer
-        date(&mut h, 2026, 6, 1);
+        // one day back (an older game save): still open, nothing said
+        date(&mut h, 2027, 1, 4);
         c.tick(&mut h);
-        assert!(c.state.offer.is_none());
-        assert_eq!(h.notes.len(), notes, "nothing to tell");
-        // back in a July of the past: the bills keep their last month, so no offer either
+        assert_eq!(c.state.offer, Some(offer.clone()));
+        // far back, to a July of the past: kept, and the bills keep their last month, so no
+        // new offer either
         date(&mut h, 2026, 7, 3);
+        c.tick(&mut h);
+        assert_eq!(c.state.offer, Some(offer.clone()));
+        assert_eq!(h.notes.len(), notes, "nothing to tell");
+        // it can still be accepted, and it still ends on its last day
+        at(&c, &mut h, "loft_01");
+        assert!(c.open_offer(&mut h, "loft_01").is_some());
+        date(&mut h, 2027, 1, 31);
         c.tick(&mut h);
         assert!(c.state.offer.is_none());
     }
 
+    #[test]
+    fn an_open_offer_cannot_be_taken_once_offers_are_switched_off() {
+        let (mut c, mut h) = offered();
+        date(&mut h, 2027, 1, 5);
+        c.tick(&mut h);
+        assert!(c.state.offer.is_some());
+        at(&c, &mut h, "loft_01");
+        c.options.offers_enabled = false;
+        assert!(c.open_offer(&mut h, "loft_01").is_none());
+        let (state, money) = (c.state.clone(), h.money);
+        assert_eq!(c.accept_offer(&mut h), Err(Refusal::NoOffer));
+        assert_eq!((&c.state, h.money), (&state, money));
+        let mut m = Menu::default();
+        select(&mut m, &mut c, &mut h, "My properties");
+        select(&mut m, &mut c, &mut h, "Downtown Loft");
+        select(&mut m, &mut c, &mut h, "Sell (you get");
+        let s = texts(&m, &c, &mut h).join("|");
+        assert!(!s.contains("offer"), "{s}");
+        // switched on again within the 30 days, it can be taken
+        c.options.offers_enabled = true;
+        assert_eq!(c.accept_offer(&mut h), Ok(()));
+    }
     #[test]
     fn offers_are_off_by_default_and_need_an_owned_home() {
         let (mut c, mut h) = (controller(None), FakeHost::new());
@@ -570,8 +747,8 @@ mod tests {
             price: 5,
             expires: 100,
         };
-        assert!(o.open_on(100) && o.open_on(71) && !o.open_on(101) && !o.open_on(70));
-        assert!(o.lapsed_on(101) && !o.lapsed_on(70));
+        assert!(o.open_on(100) && o.open_on(71) && o.open_on(-5) && !o.open_on(101));
+        assert!(o.lapsed_on(101) && !o.lapsed_on(100) && !o.lapsed_on(70));
         let odd = Offer {
             expires: i64::MIN,
             ..o

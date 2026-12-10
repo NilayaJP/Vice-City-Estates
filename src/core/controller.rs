@@ -16,8 +16,8 @@ use super::persist::{self, Loaded};
 use super::rest::{self, RestRefusal, RestTarget};
 use super::skip;
 use super::state::{
-    BillKind, Payment, Purchase, Refusal, Rental, Sale, Settled, State, Viewing, Work, WorkKind,
-    MAX_CATCH_UP,
+    BillKind, Payment, Purchase, Refusal, Rental, Sale, Settled, State, ValueScale, Viewing, Work,
+    WorkKind, MAX_CATCH_UP,
 };
 use super::storage::{self, StorageRefusal};
 use super::text::Msg;
@@ -285,14 +285,15 @@ impl Controller {
         self.sell_at(host, id, None)
     }
 
-    /// Accepts the buyer's offer that is open today, on the same terms as a sale.
+    /// Accepts the buyer's offer that is open today, on the same terms as a sale (not with offers
+    /// switched off in the options).
     pub fn accept_offer(&mut self, host: &mut dyn Host) -> Result<(), Refusal> {
         let today = host.today().map(days_from_civil);
         let offer = self
             .state
             .offer
             .clone()
-            .filter(|o| today.is_some_and(|t| o.open_on(t)));
+            .filter(|o| self.options.offers_enabled && today.is_some_and(|t| o.open_on(t)));
         match offer {
             Some(o) => self.sell_at(host, &o.id, Some(o.price)),
             None => {
@@ -304,13 +305,28 @@ impl Controller {
 
     /// What selling `id` brings: its value (or `price`, an offer's), the loan paid off, the
     /// agent's cut at the options' rate and what is left for the player (never negative).
-    pub fn sale_quote(&self, id: &str, price: Option<i64>) -> Result<Sale, Refusal> {
+    pub fn sale_quote(
+        &self,
+        host: &mut dyn Host,
+        id: &str,
+        price: Option<i64>,
+    ) -> Result<Sale, Refusal> {
         let fee = i64::from(self.options.broker_fee_percent.min(MAX_BROKER_FEE_PERCENT));
-        self.state.prepare_sale(&self.catalog, id, fee, price)
+        let scale = self.value_scale(host);
+        self.state
+            .prepare_sale(&self.catalog, id, scale, fee, price)
     }
 
-    /// The buyer's offer for `id` that is open today, if any.
+    /// The price level and progress that scale sale values like purchase prices.
+    pub fn value_scale(&self, host: &mut dyn Host) -> ValueScale {
+        ValueScale::new(&self.options, host.progress_percent())
+    }
+
+    /// The buyer's offer for `id` that is open today, if any (none with offers switched off).
     pub fn open_offer(&self, host: &mut dyn Host, id: &str) -> Option<Offer> {
+        if !self.options.offers_enabled {
+            return None;
+        }
         let today = host.today().map(days_from_civil)?;
         self.state
             .offer
@@ -351,7 +367,7 @@ impl Controller {
         }
         let checked = self
             .check_sale(host, id)
-            .and_then(|()| self.sale_quote(id, price));
+            .and_then(|()| self.sale_quote(host, id, price));
         let sale: Sale = match checked {
             Ok(s) => s,
             Err(r) => {
@@ -365,6 +381,8 @@ impl Controller {
         }
         let name = self.name(id);
         self.state.commit_sell(&sale);
+        // the credit is done: the file says sold before the game is asked to move anyone
+        self.save_state();
         let outside = self.put_outside(host, id);
         self.say(
             host,
@@ -613,6 +631,8 @@ impl Controller {
         }
         self.payout_pending.retain(|x| x != id);
         self.state.commit_forced_sale(id);
+        // the payout is credited: saved as sold before the game moves the player or the cars
+        self.save_state();
         self.evict(host, id, Some(payout));
         true
     }
@@ -825,11 +845,18 @@ impl Controller {
         if !self.state.holds(id) {
             return;
         }
-        let active = self
+        // only sets the catalog still names: the game cannot set up a dropped one
+        let Some(p) = self.catalog.get(id) else {
+            return;
+        };
+        let active: Vec<String> = self
             .state
             .improvements(id)
             .map(|i| i.active.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| super::upgrades::set_cost(p, s).is_some())
+            .collect();
         if active.is_empty() {
             return;
         }
@@ -1366,7 +1393,8 @@ impl Controller {
             .map(|o| o.id.clone())
             .collect();
         for id in pending {
-            if let Some(payout) = self.state.prepare_forced_sale(&self.catalog, &id) {
+            let scale = self.value_scale(host);
+            if let Some(payout) = self.state.prepare_forced_sale_at(&self.catalog, &id, scale) {
                 changed |= self.finish_forced_sale(host, &id, payout);
             }
         }
@@ -1404,6 +1432,12 @@ impl Controller {
                 Settled::Missed(n) => self.say(host, Msg::MissedPayment { name, in_a_row: n }),
                 Settled::Unpaid => {}
                 Settled::ForcedSale { id, payout } => {
+                    // the rules value it at neutral prices; the bank sells at the player's
+                    let scale = self.value_scale(host);
+                    let payout = self
+                        .state
+                        .prepare_forced_sale_at(&self.catalog, &id, scale)
+                        .unwrap_or(payout);
                     self.finish_forced_sale(host, &id, payout);
                 }
                 Settled::Evicted { id } => self.evict(host, &id, None),
@@ -1430,7 +1464,7 @@ impl Controller {
             return false;
         };
         let held = self.state.owned(&o.id).is_some() && !self.state.in_forced_sale(&o.id);
-        if held && o.open_on(today) {
+        if held && !o.lapsed_on(today) {
             return false;
         }
         self.state.offer = None;
@@ -1447,13 +1481,14 @@ impl Controller {
         if !self.options.offers_enabled || !offers::is_offer_month(month) {
             return false;
         }
+        let scale = self.value_scale(host);
         let homes: Vec<(String, i64)> = self
             .state
             .owned
             .iter()
             .filter(|o| !self.state.in_forced_sale(&o.id))
             .filter_map(|o| {
-                let value = self.state.market_value(&self.catalog, &o.id).ok()?;
+                let value = self.state.market_value(&self.catalog, &o.id, scale).ok()?;
                 Some((o.id.clone(), value))
             })
             .collect();
@@ -1577,6 +1612,8 @@ pub mod tests {
         pub no_clock: bool,
         pub any_interior: bool,
         pub refuse_furnish: bool,
+        /// `leave_interior` and `move_vehicle` panic, like a game that crashes mid-call.
+        pub crash_on_move: bool,
         /// Every furnishing switch the mod asked for: (property, set, active, done).
         pub furnishing: Vec<(String, String, bool, bool)>,
     }
@@ -1615,6 +1652,7 @@ pub mod tests {
                 no_clock: false,
                 any_interior: false,
                 refuse_furnish: false,
+                crash_on_move: false,
                 furnishing: Vec::new(),
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
@@ -1719,6 +1757,9 @@ pub mod tests {
             true
         }
         fn leave_interior(&mut self, door: [f32; 3]) -> bool {
+            if self.crash_on_move {
+                panic!("the game crashed while moving the player");
+            }
             if self.refuse_enter {
                 return false;
             }
@@ -1733,6 +1774,9 @@ pub mod tests {
             self.vehicles.clone()
         }
         fn move_vehicle(&mut self, key: u32, to: [f32; 3]) -> bool {
+            if self.crash_on_move {
+                panic!("the game crashed while moving a car");
+            }
             let done = !self.refuse_move && self.vehicles.iter().any(|v| v.key == key);
             if done {
                 for v in self.vehicles.iter_mut().filter(|v| v.key == key) {
@@ -1867,7 +1911,7 @@ pub mod tests {
         )
         .unwrap();
         h.position = c.property("fixer_09").unwrap().entrance;
-        let q = c.sale_quote("fixer_09", None).unwrap();
+        let q = c.sale_quote(&mut h, "fixer_09", None).unwrap();
         assert!(q.payoff + q.fee > q.value, "{q:?}");
         assert_eq!(q.net, 0);
         let money = h.money;
