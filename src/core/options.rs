@@ -5,7 +5,7 @@
 //! price_percent = 100      # 25 to 400: how expensive properties are
 //! running_costs = normal   # off, low, normal, high
 //! interest = normal        # off (no loans), low, normal, high
-//! events = burglary, raid, gang, weather, complaint   # or: none
+//! events = burglary, weather, complaint   # the default; also raid, gang, or: all, none
 //! skip_max_hours = 12      # the longest single skip, 1 to 24
 //! skip_cooldown_s = 60     # real seconds between two skips
 //! skip_needs_calm = on     # no skip while wanted or in a mission
@@ -66,6 +66,18 @@ impl EventSwitches {
         weather: false,
         complaint: false,
     };
+
+    /// The mild set that is on by default: burglary, weather damage and neighbour complaints.
+    /// Raid and gang attack stay available but must be switched on in the options file.
+    pub const fn default_set() -> EventSwitches {
+        EventSwitches {
+            burglary: true,
+            raid: false,
+            gang: false,
+            weather: true,
+            complaint: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +99,7 @@ impl Default for Options {
             price_percent: 100,
             running_costs: Level::Normal,
             interest: Level::Normal,
-            events: EventSwitches::ALL,
+            events: EventSwitches::default_set(),
             skip_max_hours: 12,
             skip_cooldown_s: 60,
             skip_needs_calm: true,
@@ -177,6 +189,17 @@ mod tests {
         let (o, notes) = parse("# nothing\n");
         assert_eq!(o, Options::default());
         assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn mild_events_are_on_by_default_and_raid_and_gang_off() {
+        let e = Options::default().events;
+        assert_eq!(e, EventSwitches::default_set());
+        assert!(e.burglary && e.weather && e.complaint);
+        assert!(!e.raid && !e.gang);
+        assert_eq!(parse("events = all\n").0.events, EventSwitches::ALL);
+        let e = parse("events = raid, gang\n").0.events;
+        assert!(e.raid && e.gang && !e.burglary);
     }
 
     #[test]

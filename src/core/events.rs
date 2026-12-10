@@ -5,6 +5,8 @@
 //! and charges what it costs.
 
 use super::catalog::{Catalog, Kind};
+use super::economy;
+use super::options::Level;
 use super::state::State;
 use super::{fnv64, Rng};
 
@@ -21,8 +23,13 @@ pub struct Context {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Thieves take stored goods: 1 (a few items) to 3 (most of the store).
-    Burglary { id: String, severity: u32 },
+    /// Thieves break in: 1 (mild) to 3 (bad). `loss` is the cash taken; an owner's home is also
+    /// damaged (condition loss of `50 * severity`), a renter's damage is the landlord's.
+    Burglary {
+        id: String,
+        severity: u32,
+        loss: i64,
+    },
     /// The police search the home; contraband may be seized.
     Raid { id: String },
     /// Rivals attack: the condition drops by this much (per mille) and repairs cost.
@@ -61,22 +68,20 @@ pub fn roll_month(
     rivals: RivalDistricts<'_>,
 ) -> Vec<Event> {
     let mut out = Vec::new();
+    let sw = options.events;
     for o in &state.owned {
         let Some(p) = catalog.get(&o.id) else {
             continue;
         };
         let mut rng = Rng::for_month(state.seed, month_index, fnv64(o.id.as_bytes()));
-        let sw = options.events;
         if sw.burglary {
-            let security = state.security(catalog, &o.id);
-            let chance = (30 + state.storage_slots(catalog, &o.id) / 4)
-                .saturating_sub(security * 8)
-                .max(2);
-            if rng.chance(chance) {
-                let severity = if security == 0 { rng.range(2, 3) } else { 1 } as u32;
+            if let Some(severity) = burglary_roll(state, catalog, &o.id, &mut rng) {
+                // the cash an owner loses follows the value of the home; insurance halves it
+                let full = economy::monthly_rent(p.base_price, Level::Normal) * i64::from(severity);
                 out.push(Event::Burglary {
                     id: o.id.clone(),
                     severity,
+                    loss: if o.insured { full / 2 } else { full },
                 });
             }
         }
@@ -108,25 +113,63 @@ pub fn roll_month(
             });
         }
     }
+    // a renter bears the cash a burglar takes and the neighbours' fines; storm and building
+    // damage are the landlord's
+    for l in &state.leases {
+        let Some(p) = catalog.get(&l.id) else {
+            continue;
+        };
+        let mut rng = Rng::for_month(state.seed, month_index, fnv64(l.id.as_bytes()));
+        if sw.burglary {
+            if let Some(severity) = burglary_roll(state, catalog, &l.id, &mut rng) {
+                out.push(Event::Burglary {
+                    id: l.id.clone(),
+                    severity,
+                    loss: l.rent * i64::from(severity),
+                });
+            }
+        }
+        if sw.complaint && ctx.disturbance > 0 && rng.chance(ctx.disturbance * 50) {
+            out.push(Event::Complaint {
+                id: l.id.clone(),
+                fine: (p.base_price / 1000).max(100),
+                condition_loss: 0,
+            });
+        }
+    }
     out
+}
+
+/// Whether thieves come this month, and how bad it is. Rare (3 percent a month without
+/// protection, at least 0.2 percent), milder with an alarm.
+fn burglary_roll(state: &State, catalog: &Catalog, id: &str, rng: &mut Rng) -> Option<u32> {
+    let security = state.security(catalog, id);
+    let chance = 30u32.saturating_sub(security * 8).max(2);
+    if !rng.chance(chance) {
+        return None;
+    }
+    Some(if security == 0 { rng.range(2, 3) } else { 1 } as u32)
 }
 
 /// What an event costs the player right now (dollars to charge).
 pub fn cost(event: &Event) -> i64 {
     match event {
+        Event::Burglary { loss, .. } => *loss,
         Event::WeatherDamage { cost, .. } => *cost,
         Event::Complaint { fine, .. } => *fine,
         _ => 0,
     }
 }
 
-/// Applies the lasting part of an event to the state (condition loss).
+/// Applies the lasting part of an event to the state (condition loss of an owned home; a leased
+/// home is not the player's, so nothing changes there).
 pub fn apply(state: &mut State, event: &Event) {
     let loss = match event {
         Event::GangAttack { damage, .. } => *damage,
         Event::Complaint { condition_loss, .. } => *condition_loss,
         Event::WeatherDamage { .. } => 100,
-        _ => 0,
+        Event::Burglary { severity, .. } => 50 * *severity,
+        Event::Raid { .. } => 0,
     };
     if let Some(o) = state.owned.iter_mut().find(|o| o.id == event.property()) {
         o.condition = o.condition.saturating_sub(loss);
@@ -142,7 +185,10 @@ mod tests {
 
     fn world() -> (Catalog, Options, State) {
         let (c, _) = catalog::parse(catalog::SAMPLE);
-        let o = Options::default();
+        let o = Options {
+            events: EventSwitches::ALL,
+            ..Options::default()
+        };
         let mut s = State::new(5, &c);
         for id in ["loft_01", "bungalow_03", "villa_07", "boat_05"] {
             let p = s
@@ -225,8 +271,81 @@ mod tests {
         assert!(before > after * 2, "{before} vs {after}");
         let severe = (0..2000)
             .flat_map(|m| roll_month(&s, &c, &o, m, &ctx, &[]))
-            .any(|e| matches!(e, Event::Burglary { id, severity } if id == "loft_01" && severity > 1));
+            .any(|e| matches!(e, Event::Burglary { id, severity, .. } if id == "loft_01" && severity > 1));
         assert!(!severe, "a protected home loses little");
+    }
+
+    fn burglaries(s: &State, c: &Catalog, o: &Options, id: &str) -> Vec<(u32, i64)> {
+        (0..2000)
+            .flat_map(|m| roll_month(s, c, o, m, &Context::default(), &[]))
+            .filter_map(|e| match e {
+                Event::Burglary {
+                    id: x,
+                    severity,
+                    loss,
+                } if x == id => Some((severity, loss)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn insurance_halves_the_cash_a_burglar_takes() {
+        let (c, o, mut s) = world();
+        let insured = burglaries(&s, &c, &o, "bungalow_03");
+        assert!(!insured.is_empty());
+        s.owned
+            .iter_mut()
+            .find(|x| x.id == "bungalow_03")
+            .unwrap()
+            .insured = false;
+        let uninsured = burglaries(&s, &c, &o, "bungalow_03");
+        assert_eq!(insured.len(), uninsured.len(), "the same rolls");
+        for ((sev_a, a), (sev_b, b)) in insured.iter().zip(&uninsured) {
+            assert_eq!(sev_a, sev_b);
+            assert_eq!(*a, b / 2);
+            assert!(*a > 0);
+        }
+        let e = Event::Burglary {
+            id: "bungalow_03".into(),
+            severity: 2,
+            loss: 900,
+        };
+        assert_eq!(cost(&e), 900);
+        let before = s.owned("bungalow_03").unwrap().condition;
+        apply(&mut s, &e);
+        assert_eq!(s.owned("bungalow_03").unwrap().condition, before - 100);
+    }
+
+    #[test]
+    fn renters_face_burglary_and_complaints_but_no_storms() {
+        let (c, o, _) = world();
+        let mut s = State::new(5, &c);
+        for id in ["bungalow_03", "boat_05", "fixer_09"] {
+            let r = s.prepare_rent(&c, &o, id, 0, i64::MAX).unwrap();
+            s.commit_rent(r, 0);
+        }
+        let ctx = Context {
+            max_wanted: 5,
+            disturbance: 5,
+            month_of_year: 9,
+        };
+        let all: Vec<Event> = (0..2000)
+            .flat_map(|m| roll_month(&s, &c, &o, m, &ctx, &["ocean_view", "marina"]))
+            .collect();
+        assert!(all.iter().any(|e| matches!(e, Event::Burglary { .. })));
+        assert!(all.iter().any(|e| matches!(e, Event::Complaint { .. })));
+        assert!(all
+            .iter()
+            .all(|e| matches!(e, Event::Burglary { .. } | Event::Complaint { .. })));
+        let rent = s.lease("bungalow_03").unwrap().rent;
+        for e in &all {
+            if let Event::Burglary { id, severity, loss } = e {
+                if id == "bungalow_03" {
+                    assert_eq!(*loss, rent * i64::from(*severity));
+                }
+            }
+        }
     }
 
     #[test]

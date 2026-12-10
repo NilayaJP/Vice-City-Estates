@@ -438,10 +438,7 @@ impl Controller {
             }
             events::apply(&mut self.state, &event);
             let msg = match &event {
-                Event::Burglary { severity, .. } => Msg::Burglary {
-                    name,
-                    severity: *severity,
-                },
+                Event::Burglary { loss, .. } => Msg::Burglary { name, loss: *loss },
                 Event::Raid { .. } => Msg::Raid { name },
                 Event::GangAttack { .. } => Msg::GangAttack { name },
                 Event::WeatherDamage { cost, .. } => Msg::Storm { name, cost: *cost },

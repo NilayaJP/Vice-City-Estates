@@ -53,7 +53,8 @@ pub enum Msg {
     },
     Burglary {
         name: String,
-        severity: u32,
+        /// Cash taken.
+        loss: i64,
     },
     Raid {
         name: String,
@@ -116,9 +117,9 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
         ),
         Msg::Foreclosed { name } => pick(format!("The bank took {name} back."), format!("Die Bank hat {name} zurückgeholt.")),
         Msg::LoanPaidOff { name } => pick(format!("The loan on {name} is paid off."), format!("Der Kredit für {name} ist abbezahlt.")),
-        Msg::Burglary { name, severity } => pick(
-            format!("Burglary at {name}: {}.", ["a few things are gone", "a lot is gone", "the store is almost empty"][(*severity as usize).clamp(1, 3) - 1]),
-            format!("Einbruch bei {name}: {}.", ["ein paar Dinge fehlen", "vieles fehlt", "das Lager ist fast leer"][(*severity as usize).clamp(1, 3) - 1]),
+        Msg::Burglary { name, loss } => pick(
+            format!("Burglary at {name}: the thieves took {} in cash.", money(*loss)),
+            format!("Einbruch bei {name}: die Diebe haben {} Bargeld mitgenommen.", money(*loss)),
         ),
         Msg::Raid { name } => pick(format!("The police searched {name}."), format!("Die Polizei hat {name} durchsucht.")),
         Msg::GangAttack { name } => pick(format!("Rivals attacked {name}."), format!("Rivalen haben {name} angegriffen.")),
@@ -288,7 +289,7 @@ mod tests {
             Msg::LoanPaidOff { name: "A".into() },
             Msg::Burglary {
                 name: "A".into(),
-                severity: 3,
+                loss: 3,
             },
             Msg::Raid { name: "A".into() },
             Msg::GangAttack { name: "A".into() },
