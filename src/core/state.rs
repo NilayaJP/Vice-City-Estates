@@ -689,7 +689,10 @@ impl State {
         }
         match bill.kind {
             BillKind::TenantIncome => {
-                self.summary(bill.month).income += bill.amount;
+                // only money that arrived is income
+                if paid {
+                    self.summary(bill.month).income += bill.amount;
+                }
                 return Settled::Booked;
             }
             BillKind::Lease => {
@@ -1333,6 +1336,23 @@ mod tests {
             bills.iter().filter(|b| b.kind == BillKind::Running).count(),
             4
         );
+    }
+
+    #[test]
+    fn tenant_income_that_did_not_arrive_is_not_booked() {
+        let (c, o, mut s) = world();
+        s.advance(&c, &o, date(2026, 1));
+        buy(&mut s, &c, &o, "bungalow_03", Payment::Cash);
+        s.let_to_tenant(&c, "bungalow_03").unwrap();
+        let bill = s
+            .advance(&c, &o, date(2026, 2))
+            .into_iter()
+            .find(|b| b.kind == BillKind::TenantIncome)
+            .unwrap();
+        assert_eq!(s.settle(&c, &bill, false), Settled::Booked);
+        assert_eq!(s.history.iter().map(|m| m.income).sum::<i64>(), 0);
+        s.settle(&c, &bill, true);
+        assert_eq!(s.history.iter().map(|m| m.income).sum::<i64>(), bill.amount);
     }
 
     #[test]
