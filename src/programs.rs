@@ -26,6 +26,8 @@ const CAP_CODE: usize = 8 << 20;
 const CAP_IMAGE: usize = 8 << 20;
 const CAP_SMALL: usize = 512 << 10;
 const MAX_IMPORTS: usize = 4096;
+/// The most programs one dump follows (threads plus imported libraries).
+const MAX_PROGRAMS: usize = 256;
 
 fn plausible(p: u64) -> bool {
     (0x1000..0x7FFF_FFFF_FFFF).contains(&p)
@@ -55,7 +57,10 @@ fn section(out: &mut Vec<u8>, tag: u32, data: &[u8]) {
 }
 
 /// One program as the file content plus a log line, or `None` if the object is not readable.
-fn dump_one(mem: &dyn Mem, prog: usize, slot: u32, id: u32) -> Option<(Vec<u8>, String, u32)> {
+/// What one program gives: file bytes, a log line, its name hash and the programs it imports.
+type Dumped = (Vec<u8>, String, u32, Vec<usize>);
+
+fn dump_one(mem: &dyn Mem, prog: usize, slot: u32, id: u32) -> Option<Dumped> {
     let header = mem.bytes(prog, HEADER)?;
     let u32_at = |o: usize| u32::from_le_bytes(header[o..o + 4].try_into().unwrap());
     let u64_at = |o: usize| u64::from_le_bytes(header[o..o + 8].try_into().unwrap());
@@ -105,7 +110,13 @@ fn dump_one(mem: &dyn Mem, prog: usize, slot: u32, id: u32) -> Option<(Vec<u8>, 
         strings.len(),
         records.len()
     );
-    Some((out, line, name))
+    let imported = imports
+        .chunks_exact(24)
+        .map(|e| u64::from_le_bytes(e[0..8].try_into().unwrap()))
+        .filter(|p| plausible(*p) && *p as usize != prog)
+        .map(|p| p as usize)
+        .collect();
+    Some((out, line, name, imported))
 }
 
 /// Writes `estates-prg-NN.bin` with every distinct program of the running threads that is not in
@@ -126,6 +137,8 @@ pub fn dump(
     let count = mem.u16(l.count).unwrap_or(0) as usize;
     let mut file = Vec::new();
     let mut fresh = Vec::new();
+    // the programs of the running threads, then the programs they import (libraries), breadth first
+    let mut work: Vec<(usize, u32, u32)> = Vec::new();
     for slot in 0..count.min(4096) {
         let Some(t) = mem.u64(array as usize + slot * 8).map(|p| p as usize) else {
             continue;
@@ -136,20 +149,30 @@ pub fn dump(
         let Some(prog) = mem.u64(t + l.program).filter(|p| plausible(*p)) else {
             continue;
         };
-        let id = mem.u32(t + l.id).unwrap_or(0);
+        work.push((prog as usize, slot as u32, mem.u32(t + l.id).unwrap_or(0)));
+    }
+    let mut next = 0;
+    while next < work.len() && next < MAX_PROGRAMS {
+        let (prog, slot, id) = work[next];
+        next += 1;
         // the cheap check first: a program that is already copied costs one read per tick
-        if let Some(name) = mem.u32(prog as usize + NAME) {
+        if let Some(name) = mem.u32(prog + NAME) {
             if seen.contains(&name) || fresh.contains(&name) {
                 continue;
             }
         }
-        if let Some((bytes, line, name)) = dump_one(mem, prog as usize, slot as u32, id) {
+        if let Some((bytes, line, name, imported)) = dump_one(mem, prog, slot, id) {
             if seen.contains(&name) || fresh.contains(&name) {
                 continue;
             }
             fresh.push(name);
             out.push(line);
             file.extend_from_slice(&bytes);
+            for p in imported {
+                if !work.iter().any(|(q, _, _)| *q == p) {
+                    work.push((p, 0xFFFF, id));
+                }
+            }
         }
     }
     if file.is_empty() {
