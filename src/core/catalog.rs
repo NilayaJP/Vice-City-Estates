@@ -32,6 +32,7 @@
 //! `examples/catalog_check.rs` can include it on its own.
 
 use std::collections::HashMap;
+use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -307,6 +308,20 @@ impl Catalog {
         self.index.get(id).map(|i| &self.properties[*i])
     }
 
+    /// The property whose interior bounds contain `pos` (the first one in the file if bounds
+    /// overlap, which `validate` reports). None for a position with NaN in it.
+    pub fn property_at(&self, pos: [f32; 3]) -> Option<&str> {
+        self.properties
+            .iter()
+            .find(|p| p.bounds.is_some_and(|b| b.contains(pos)))
+            .map(|p| p.id.as_str())
+    }
+
+    /// How many properties are offered (see [`Property::availability`]).
+    pub fn offered_count(&self) -> usize {
+        self.properties.iter().filter(|p| p.offered()).count()
+    }
+
     pub fn districts(&self) -> Vec<String> {
         let mut d: Vec<String> = self.properties.iter().map(|p| p.district.clone()).collect();
         d.sort();
@@ -317,8 +332,74 @@ impl Catalog {
 
 /// Reads the property file; blocks with problems are skipped and noted.
 pub fn parse(text: &str) -> (Catalog, Vec<String>) {
+    let (catalog, problems, _) = read(text);
+    (catalog, problems.iter().map(Problem::to_string).collect())
+}
+
+/// Something wrong in a catalog file, with the line it is on (1-based).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub line: usize,
+    pub text: String,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: {}", self.line, self.text)
+    }
+}
+
+/// Checks a catalog file more strictly than loading does: every line the loader skips, plus
+/// what loads but cannot work (a doorless house without a door spot, usable without an
+/// interior, parking zones or interior bounds of two properties that overlap). Sorted by line.
+pub fn validate(text: &str) -> Vec<Problem> {
+    let (catalog, mut problems, starts) = read(text);
+    let props = &catalog.properties;
+    for (i, p) in props.iter().enumerate() {
+        let line = starts[i];
+        let mut say = |text: String| problems.push(Problem { line, text });
+        if p.access == Access::Teleport && p.door.is_none() {
+            say(format!(
+                "property {} has access teleport but no door spot",
+                p.id
+            ));
+        }
+        if p.usable == Usable::Yes && p.interior.is_none() {
+            say(format!("property {} is usable but has no interior", p.id));
+        }
+        for q in &props[..i] {
+            let zones_meet = p.zones.iter().any(|a| {
+                q.zones
+                    .iter()
+                    .any(|b| distance(a.centre, b.centre) < a.radius + b.radius)
+            });
+            if zones_meet {
+                say(format!(
+                    "parking zones of {} and {} overlap (a car would count for both)",
+                    q.id, p.id
+                ));
+            }
+            if let (Some(a), Some(b)) = (&p.bounds, &q.bounds) {
+                if a.overlaps(b) {
+                    say(format!("bounds of {} and {} overlap", q.id, p.id));
+                }
+            }
+        }
+    }
+    problems.sort_by_key(|p| p.line);
+    problems
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// The catalog, the problems, and the line each loaded property starts on.
+fn read(text: &str) -> (Catalog, Vec<Problem>, Vec<usize>) {
     let mut catalog = Catalog::default();
     let mut notes = Vec::new();
+    let mut starts = Vec::new();
+    let mut note = |line: usize, text: String| notes.push(Problem { line, text });
     let mut current: Option<(usize, Draft)> = None;
     for (n, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
@@ -331,7 +412,7 @@ pub fn parse(text: &str) -> (Catalog, Vec<String>) {
         let key = key.to_ascii_lowercase();
         if key == "property" {
             if let Some((at, _)) = current.take() {
-                notes.push(format!("line {}: property block without end", at + 1));
+                note(at + 1, "property block without end".into());
             }
             current = Some((
                 n,
@@ -343,7 +424,7 @@ pub fn parse(text: &str) -> (Catalog, Vec<String>) {
             continue;
         }
         let Some((_, draft)) = current.as_mut() else {
-            notes.push(format!("line {}: {key} outside a property block", n + 1));
+            note(n + 1, format!("{key} outside a property block"));
             continue;
         };
         if key == "end" {
@@ -352,28 +433,27 @@ pub fn parse(text: &str) -> (Catalog, Vec<String>) {
                 continue; // the bad line was noted already
             }
             match draft.finish() {
-                Ok(p) if catalog.index.contains_key(&p.id) => notes.push(format!(
-                    "line {}: property {} is listed twice",
-                    start + 1,
-                    p.id
-                )),
+                Ok(p) if catalog.index.contains_key(&p.id) => {
+                    note(start + 1, format!("property {} is listed twice", p.id))
+                }
                 Ok(p) => {
                     catalog.index.insert(p.id.clone(), catalog.properties.len());
                     catalog.properties.push(p);
+                    starts.push(start + 1);
                 }
-                Err(e) => notes.push(format!("line {}: {e}", start + 1)),
+                Err(e) => note(start + 1, e),
             }
             continue;
         }
         if let Err(e) = draft.set(&key, rest) {
-            notes.push(format!("line {}: {e}", n + 1));
+            note(n + 1, e);
             draft.broken = true;
         }
     }
     if let Some((at, _)) = current {
-        notes.push(format!("line {}: property block without end", at + 1));
+        note(at + 1, "property block without end".into());
     }
-    (catalog, notes)
+    (catalog, notes, starts)
 }
 
 #[derive(Default)]
@@ -869,6 +949,118 @@ stray 5
             assert!(one(&format!("{bad}\n")).is_err(), "{bad}");
         }
         assert!(one("bounds 0 0 0 0 0 0\n").is_ok(), "a flat box is allowed");
+    }
+
+    fn block(id: &str, extra: &str) -> String {
+        format!("property {id}\ntype villa\ndistrict d\nprice 5\nentrance 1 2 3\n{extra}end\n")
+    }
+
+    fn lines(problems: &[Problem]) -> Vec<String> {
+        problems.iter().map(Problem::to_string).collect()
+    }
+
+    #[test]
+    fn the_sample_validates_cleanly() {
+        assert_eq!(validate(SAMPLE), vec![]);
+        let (c, _) = parse(SAMPLE);
+        assert_eq!(c.offered_count(), 6);
+    }
+
+    #[test]
+    fn validate_reports_parse_errors_with_their_lines() {
+        let text = format!(
+            "{}{}property no_price\ntype villa\ndistrict d\nentrance 0 0 0\nend\n{}stray 1\n",
+            block("a", ""),
+            block("a", ""),
+            block("b", "door 1 nan 3\n"),
+        );
+        let p = validate(&text);
+        let l = lines(&p);
+        assert!(
+            l.contains(&"line 7: property a is listed twice".to_string()),
+            "{l:?}"
+        );
+        assert!(
+            l.contains(&"line 13: property no_price has no price".to_string()),
+            "{l:?}"
+        );
+        assert!(
+            l.contains(&"line 23: door needs x y z".to_string()),
+            "{l:?}"
+        );
+        assert!(l.iter().any(|x| x.starts_with("line 25: stray")), "{l:?}");
+        assert_eq!(p.len(), 4, "{l:?}");
+        assert!(p.windows(2).all(|w| w[0].line <= w[1].line), "sorted");
+        assert_eq!(
+            validate("property x\ntype villa\nbounds 5 0 0 1 1 1\nend\n")[0].to_string(),
+            "line 3: bounds minimum is above the maximum"
+        );
+        assert_eq!(
+            validate("property open\n")[0].to_string(),
+            "line 1: property block without end"
+        );
+    }
+
+    #[test]
+    fn validate_reports_what_loads_but_cannot_work() {
+        let text = format!(
+            "{}{}",
+            block("a", "usable yes\naccess teleport\ninterior r\n"),
+            block("b", "usable yes\n"),
+        );
+        let l = lines(&validate(&text));
+        assert_eq!(
+            l,
+            vec![
+                "line 1: property a has access teleport but no door spot",
+                "line 10: property b is usable but has no interior",
+            ]
+        );
+        assert!(
+            parse(&text).1.is_empty(),
+            "loading itself does not complain"
+        );
+    }
+
+    #[test]
+    fn validate_reports_overlaps_between_properties_only() {
+        let text = format!(
+            "{}{}{}",
+            block(
+                "a",
+                "zone outdoor 0 0 0 5 1\nzone garage 3 0 0 5 1\nbounds 0 0 0 10 10 10\n"
+            ),
+            block("b", "zone outdoor 9.9 0 0 5 1\nbounds 9 9 9 20 20 20\n"),
+            block("c", "zone outdoor 30 0 0 5 1\nbounds 10 0 0 12 1 1\n"),
+        );
+        let l = lines(&validate(&text));
+        assert_eq!(
+            l,
+            vec![
+                "line 10: parking zones of a and b overlap (a car would count for both)",
+                "line 10: bounds of a and b overlap",
+            ],
+            "zones inside one property may overlap; boxes that only touch do not count"
+        );
+    }
+
+    #[test]
+    fn property_at_finds_the_box_the_position_is_in() {
+        let text = format!(
+            "{}{}{}",
+            block("a", "bounds 0 0 0 10 10 10\n"),
+            block("b", "bounds 20 0 0 30 10 10\n"),
+            block("c", ""),
+        );
+        let (c, _) = parse(&text);
+        assert_eq!(c.property_at([5.0, 5.0, 5.0]), Some("a"));
+        assert_eq!(c.property_at([10.0, 10.0, 10.0]), Some("a"), "edges count");
+        assert_eq!(c.property_at([25.0, 0.0, 10.0]), Some("b"));
+        assert_eq!(c.property_at([15.0, 5.0, 5.0]), None);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+            assert_eq!(c.property_at([bad, 5.0, 5.0]), None);
+        }
+        assert_eq!(Catalog::default().property_at([0.0; 3]), None);
     }
 
     #[test]
