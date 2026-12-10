@@ -12,8 +12,10 @@ Status: **early development.** The game-independent logic of the first round (vi
 - **Parking.** Each property has parking zones (outdoor and garage). Cars stay where they are; the mod counts the registered vehicles per zone and warns when a zone is full.
 - **Events.** Burglary (cash and damage, reduced by alarm and insurance), weather damage (season and coast) and neighbour complaints. Raids and gang attacks exist but are off by default.
 - **Save file.** A small versioned text file next to the game save; a newer file is never overwritten and a broken one is moved aside.
+- **Catalog and checker** (round 2). Only houses checked as usable on a supervised visit are offered; the rest say why not. `cargo run --example catalog_check -- FILE` checks a catalog; the format is in [`docs/catalog-format.md`](docs/catalog-format.md).
+- **Rest and wait** (round 2). At a home you own or rent: until morning, noon, evening or night, or 1, 3 or 6 hours (12 at most), with a recovery effect that grows with the house. Bills of a month end it crosses are charged once, as usual.
 
-Later rounds: save, time skip, fast travel, rest, furnishing, storage, phone app.
+Later rounds: save, fast travel, furnishing, storage, phone app.
 
 Design and plan: [`docs/superpowers/specs/2026-12-10-first-round-design.md`](docs/superpowers/specs/2026-12-10-first-round-design.md), [`docs/superpowers/plans/2026-12-10-first-round-logic.md`](docs/superpowers/plans/2026-12-10-first-round-logic.md). The long-term design document is in [`docs/Designdokument-de.md`](docs/Designdokument-de.md) (German).
 
