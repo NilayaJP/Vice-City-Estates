@@ -22,6 +22,7 @@
 //!   statics); `class HASH ID`: a class record of a program; `self ADDR`: the vehicle-tracking
 //!   object at ADDR with its lists; `findself HASH ID`: look for the object of that class
 //! - `ui`, `veh`, `trk`, `snap`, `dirs`, `prg`: the dumps of NumPad 6, 7, 9, 2, 3, 8
+//! - `interiors [FROM]`: every used slot of the interior pool (name key, position, state, bounds)
 //! - `note TEXT`: a marker line
 
 use crate::scripts::{Layout, Mem};
@@ -267,6 +268,115 @@ pub(crate) fn class_record(
         .u64(p.ptr + qry(t, "QRY_PRG_RECORDS").unwrap_or(0))
         .ok_or("the records pointer is not readable")? as usize;
     Ok(records + id * qry(t, "QRY_REC_STRIDE").unwrap_or(0))
+}
+
+const INT_NAMES: [&str; 12] = [
+    "QRY_INT_HDR",
+    "QRY_INT_RECORDS",
+    "QRY_INT_STRIDE",
+    "QRY_INT_CAP",
+    "QRY_INT_COUNT",
+    "QRY_INT_FLAGS",
+    "QRY_INT_NAME",
+    "QRY_INT_POS",
+    "QRY_INT_BOUNDS",
+    "QRY_INT_STATE",
+    "QRY_INT_ENTSETS",
+    "QRY_INT_USED",
+];
+/// The most interior lines one command prints.
+const INT_MAX_LINES: usize = 4096;
+
+/// Lists the interiors of the game's pool, read only: every used slot with a name key, from
+/// slot `from` on. The pool header is found through a cell of the image.
+fn interiors(
+    mem: &dyn Mem,
+    base: usize,
+    t: Option<&TrkLayout>,
+    from: usize,
+    n: usize,
+    out: &mut Vec<String>,
+) {
+    if let Err(e) = missing(t, &INT_NAMES) {
+        out.push(format!("Q{n} {e}"));
+        return;
+    }
+    let g = |name: &str| qry(t, name).unwrap_or(0);
+    let Some(hdr) = mem.u64(base + g("QRY_INT_HDR")).filter(|h| *h > 0xFFF) else {
+        out.push(format!("Q{n} the interior pool header is not set yet"));
+        return;
+    };
+    let hdr = hdr as usize;
+    let (Some(recs), Some(stride), Some(cap), Some(live), Some(flags)) = (
+        mem.u64(hdr + g("QRY_INT_RECORDS")),
+        mem.u32(hdr + g("QRY_INT_STRIDE")),
+        mem.u32(hdr + g("QRY_INT_CAP")),
+        mem.u32(hdr + g("QRY_INT_COUNT")),
+        mem.u64(hdr + g("QRY_INT_FLAGS")),
+    ) else {
+        out.push(format!("Q{n} the pool header at {hdr:#x} is not readable"));
+        return;
+    };
+    let (recs, flags) = (recs as usize, flags as usize);
+    out.push(format!(
+        "Q{n} interior pool: header {hdr:#x} records {recs:#x} stride {stride:#x} capacity {cap} live {live}"
+    ));
+    if recs < 0x1000 || flags < 0x1000 || stride == 0 || stride > 0x1000 || cap > 0x100000 {
+        out.push(format!("Q{n} the pool values look wrong; nothing listed"));
+        return;
+    }
+    let used = g("QRY_INT_USED") as u32;
+    let f32_at = |a: usize| mem.u32(a).map(f32::from_bits);
+    let mut lines = 0usize;
+    let mut skipped_free = 0usize;
+    let mut skipped_unnamed = 0usize;
+    for i in from..cap as usize {
+        let Some(word) = mem.u32(flags + i * 4) else {
+            out.push(format!(
+                "Q{n} slot {i}: the flags are not readable, stopped"
+            ));
+            break;
+        };
+        if word & used != used {
+            skipped_free += 1;
+            continue;
+        }
+        let rec = recs + i * stride as usize;
+        let name = mem.u64(rec + g("QRY_INT_NAME")).unwrap_or(0);
+        if name == 0 {
+            skipped_unnamed += 1;
+            continue;
+        }
+        let p = rec + g("QRY_INT_POS");
+        let b = rec + g("QRY_INT_BOUNDS");
+        let fl = |a: usize| f32_at(a).map_or("?".to_owned(), |v| format!("{v:.1}"));
+        out.push(format!(
+            "Q{n} int {i} handle {:#x} name {name:016x} state {} pos {} {} {} bounds {} {} {} .. {} {} {} sets {}",
+            (i << 8) | ((word >> 24) & 0x7F) as usize,
+            mem.u8(rec + g("QRY_INT_STATE")).unwrap_or(0),
+            fl(p),
+            fl(p + 4),
+            fl(p + 8),
+            fl(b),
+            fl(b + 4),
+            fl(b + 8),
+            fl(b + 16),
+            fl(b + 20),
+            fl(b + 24),
+            mem.u32(rec + g("QRY_INT_ENTSETS")).unwrap_or(0),
+        ));
+        lines += 1;
+        if lines >= INT_MAX_LINES {
+            out.push(format!(
+                "Q{n} stopped after {lines} lines; continue with `interiors {}`",
+                i + 1
+            ));
+            break;
+        }
+    }
+    out.push(format!(
+        "Q{n} interiors done: {lines} listed, {skipped_free} free slots, {skipped_unnamed} without a name"
+    ));
 }
 
 /// The tracking object at `obj` and its lists, as raw words (read only).
@@ -629,6 +739,7 @@ impl Query {
                     }
                 }
             }
+            "interiors" => interiors(mem, base, t, arg(1).unwrap_or(0), n, out),
             "self" => match arg(1) {
                 Some(a) => self_dump(mem, t, a, n, out),
                 None => bad(out),
@@ -975,5 +1086,81 @@ mod tests {
             "{text}"
         );
         assert_eq!(q.requests, vec!["ui".to_owned(), "veh".to_owned()]);
+    }
+
+    #[test]
+    fn the_interior_pool_is_listed_with_names_positions_and_free_slots_skipped() {
+        let base = 0x1_0000_0000usize;
+        let mut m = Fake::default();
+        let w64 = |m: &mut Fake, at: usize, v: u64| m.put(at, &v.to_le_bytes());
+        let w32 = |m: &mut Fake, at: usize, v: u32| m.put(at, &v.to_le_bytes());
+        let wf = |m: &mut Fake, at: usize, v: f32| m.put(at, &v.to_le_bytes());
+        // header cell in the image, header at 0x2000, records at 0x3000 (stride 0x150), flags 0x5000
+        w64(&mut m, base + 0x100, 0x2000);
+        w64(&mut m, 0x2000, 0x3000);
+        w32(&mut m, 0x2008, 0x150);
+        w32(&mut m, 0x200C, 4);
+        w32(&mut m, 0x2010, 2);
+        w64(&mut m, 0x2028, 0x5000);
+        // slot 0 used (generation 5), slot 1 free, slot 2 used without a name, slot 3 used
+        w32(&mut m, 0x5000, 0x0500_0000 | 0xFF_FFFF);
+        w32(&mut m, 0x5004, 0x0000_0002);
+        w32(&mut m, 0x5008, 0x0100_0000 | 0xFF_FFFF);
+        w32(&mut m, 0x500C, 0x0200_0000 | 0xFF_FFFF);
+        for (slot, name) in [(0usize, 0xAABBu64), (2, 0), (3, 0xCCDD)] {
+            let rec = 0x3000 + slot * 0x150;
+            m.put(rec, &vec![0u8; 0x150]);
+            w64(&mut m, rec + 0x110, name);
+            wf(&mut m, rec + 0x20, 10.5);
+            wf(&mut m, rec + 0x24, -20.0);
+            wf(&mut m, rec + 0x28, 3.0);
+            wf(&mut m, rec + 0x30, 1.0);
+            wf(&mut m, rec + 0x40, 9.0);
+            m.put(rec + 0xC1, &[4]);
+            w32(&mut m, rec + 0xFC, 2);
+        }
+        let mut map = std::collections::HashMap::new();
+        for (k, v) in [
+            ("QRY_INT_HDR", 0x100usize),
+            ("QRY_INT_RECORDS", 0),
+            ("QRY_INT_STRIDE", 8),
+            ("QRY_INT_CAP", 0xC),
+            ("QRY_INT_COUNT", 0x10),
+            ("QRY_INT_FLAGS", 0x28),
+            ("QRY_INT_NAME", 0x110),
+            ("QRY_INT_POS", 0x20),
+            ("QRY_INT_BOUNDS", 0x30),
+            ("QRY_INT_STATE", 0xC1),
+            ("QRY_INT_ENTSETS", 0xFC),
+            ("QRY_INT_USED", 0xFF_FFFF),
+        ] {
+            map.insert(k.to_owned(), v);
+        }
+        let t = TrkLayout::from_map_optional(&map, base);
+        let mut out = Vec::new();
+        interiors(&m, base, Some(&t), 0, 7, &mut out);
+        let text = out.join("\n");
+        assert!(text.contains("capacity 4 live 2"), "{text}");
+        assert!(
+            text.contains(
+                "Q7 int 0 handle 0x5 name 000000000000aabb state 4 pos 10.5 -20.0 3.0 bounds 1.0"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("Q7 int 3 handle 0x302 name 000000000000ccdd"),
+            "{text}"
+        );
+        assert!(
+            text.contains("2 listed, 1 free slots, 1 without a name"),
+            "{text}"
+        );
+        // an unset header and missing entries are said, not guessed
+        let mut out = Vec::new();
+        interiors(&Fake::default(), base, Some(&t), 0, 8, &mut out);
+        assert!(out[0].contains("header is not set yet"), "{out:?}");
+        let mut out = Vec::new();
+        interiors(&m, base, None, 0, 9, &mut out);
+        assert!(out[0].contains("[layout] entries missing"), "{out:?}");
     }
 }
