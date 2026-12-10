@@ -75,6 +75,8 @@ pub struct State {
     pub stashes: Vec<Stash>,
     /// Goods of homes the player no longer holds, waiting to be claimed at any home.
     pub custody: Goods,
+    /// When the player last travelled between homes ([`super::calendar::Clock::minute_index`]).
+    pub last_travel: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,6 +243,7 @@ impl State {
             history: Vec::new(),
             stashes: Vec::new(),
             custody: Goods::default(),
+            last_travel: None,
         }
     }
 

@@ -16,8 +16,9 @@ Status: **early development.** The game-independent logic of the first round (vi
 - **Rest and wait** (round 2). At a home you own or rent: until morning, noon, evening or night, or 1, 3 or 6 hours (12 at most), with a recovery effect that grows with the house. Bills of a month end it crosses are charged once, as usual.
 
 - **Storage** (round 2). Every home you own or rent has a stash for items (slots by price, 999 per slot) and a safe for cash. Goods of a home you lose or give up are kept in custody until you claim them at any of your homes. Burglars only take the cash you carry.
+- **Fast travel** (round 2). From outside, travel to the door spot of any other home you own or rent; a fare and a cooldown on the game clock can be set in the options (both off by default).
 
-Later rounds: save, fast travel, furnishing, phone app.
+Later rounds: save, furnishing, phone app.
 
 Design and plan: [`docs/superpowers/specs/2026-12-10-first-round-design.md`](docs/superpowers/specs/2026-12-10-first-round-design.md), [`docs/superpowers/plans/2026-12-10-first-round-logic.md`](docs/superpowers/plans/2026-12-10-first-round-logic.md). The long-term design document is in [`docs/Designdokument-de.md`](docs/Designdokument-de.md) (German).
 

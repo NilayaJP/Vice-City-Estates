@@ -16,7 +16,8 @@ use super::storage::{self, Goods, Stash, MAX_STACK};
 
 /// 1: owned properties and history. 2: adds `lease` and `viewing` lines (a version 1 file loads
 /// as a state without leases and without a viewing). 3: adds `stash_cash`, `stash_item`,
-/// `custody_cash` and `custody_item` lines (older files load with empty stashes). The version
+/// `custody_cash`, `custody_item` and `last_travel` lines (older files load with empty stashes
+/// and no trip). The version
 /// went up because a version 2 reader refuses lines it does not know: with the new number an
 /// older mod leaves the file alone instead of moving it aside.
 pub const VERSION: u32 = 3;
@@ -90,6 +91,9 @@ pub fn to_text(state: &State) -> String {
     for (item, n) in &state.custody.items {
         out.push_str(&format!("custody_item {item} {n}\n"));
     }
+    if let Some(t) = state.last_travel {
+        out.push_str(&format!("last_travel {t}\n"));
+    }
     let sum = fnv64(out.as_bytes());
     out.push_str(&format!("checksum {sum:016x}\n"));
     out
@@ -130,6 +134,7 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
         history: Vec::new(),
         stashes: Vec::new(),
         custody: Goods::default(),
+        last_travel: None,
     };
     let mut have_seed = false;
     let mut custody_cash_seen = false;
@@ -248,6 +253,9 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
                 }
                 state.custody.items.push(((*item).to_string(), count));
             }
+            // like the viewing, a bad trip time is dropped: losing it only ends a cooldown
+            ["last_travel", t] => state.last_travel = t.parse::<i64>().ok(),
+            ["last_travel", ..] => {}
             _ => return Err(bad("unknown line")),
         }
     }
@@ -488,6 +496,7 @@ mod tests {
             cash: 40,
             items: vec![("item_d".into(), 5_000)],
         };
+        s.last_travel = Some(-1_440);
         s
     }
 
@@ -498,9 +507,11 @@ mod tests {
         assert!(text.contains("\nstash_cash loft_01 2500\n"), "{text}");
         assert!(text.contains("\nstash_item loft_01 item_b 999\n"), "{text}");
         assert!(text.contains("\ncustody_item item_d 5000\n"), "{text}");
+        assert!(text.contains("\nlast_travel -1440\n"), "{text}");
         assert_eq!(from_text(&text).unwrap(), s, "order and values kept");
         let plain = to_text(&sample());
         assert!(!plain.contains("stash") && !plain.contains("custody"));
+        assert!(!plain.contains("last_travel"));
     }
 
     #[test]
@@ -575,6 +586,20 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_bad_trip_time_is_dropped_and_the_rest_loads() {
+        for line in [
+            "last_travel x",
+            "last_travel 1.5",
+            "last_travel",
+            "last_travel 1 2",
+        ] {
+            let text = signed(&format!("vce-state 3\nseed 1\n{line}\nlast_month 5\n"));
+            let s = from_text(&text).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+            assert_eq!((s.last_travel, s.last_month), (None, Some(5)), "{line}");
+        }
     }
 
     #[test]

@@ -37,6 +37,8 @@ pub enum Page {
     Deposit,
     /// The safe's cash and the stash's items to take out.
     Withdraw,
+    /// The held homes fast travel can reach.
+    Travel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +63,7 @@ enum Next {
     StoreItem(String, u32),
     TakeItem(String, u32),
     ClaimCustody,
+    Travel(String),
     Info,
     Back,
 }
@@ -274,6 +277,9 @@ impl Menu {
                 }
                 if c.options.storage_enabled && c.home_here(host).is_some() {
                     items.push((tr(l, "Storage", "Lager"), Next::Go(Page::Storage)));
+                }
+                if c.options.fast_travel_enabled && !c.travel_targets(host).is_empty() {
+                    items.push((tr(l, "Travel", "Reisen"), Next::Go(Page::Travel)));
                 }
                 if !c.state.custody.is_empty() {
                     items.push((
@@ -602,6 +608,16 @@ impl Menu {
                     },
                 }
             }
+            Page::Travel => {
+                title = tr(l, "Travel", "Reisen");
+                for (id, name, metres) in c.travel_targets(host) {
+                    let text = match metres {
+                        Some(m) => format!("{name} - {m} m"),
+                        None => name,
+                    };
+                    items.push((text, Next::Travel(id)));
+                }
+            }
             Page::Statement => {
                 title = tr(l, "Statement", "Finanzübersicht");
                 for m in c.state.history.iter().rev().take(6) {
@@ -772,6 +788,11 @@ impl Menu {
                 }
                 Next::ClaimCustody => {
                     let _ = c.claim_custody(host);
+                }
+                Next::Travel(id) => {
+                    if c.travel(host, &id).is_ok() {
+                        self.back();
+                    }
                 }
             },
         }
@@ -1126,6 +1147,34 @@ mod tests {
         assert_eq!(h.carried("item_a"), 2);
         let s = texts(&m.screen(&c, &mut h)).join("|");
         assert!(!s.contains("custody") && s.contains("Storage"), "{s}");
+    }
+
+    #[test]
+    fn the_travel_page_lists_homes_with_a_door_spot_and_travels() {
+        let (mut c, mut h, mut m) = (controller(None), FakeHost::new(), Menu::default());
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(!s.contains("Travel"), "no home with a door spot: {s}");
+        c.rent(&mut h, "penthouse_02").unwrap();
+        h.position = [14.0, 27.0, 53.0]; // 50 m above the made-up door spot
+        select(&mut m, &mut c, &mut h, "Travel");
+        assert_eq!(
+            texts(&m.screen(&c, &mut h)),
+            vec!["Skyline Penthouse - 50 m", "Back"]
+        );
+        select(&mut m, &mut c, &mut h, "Skyline Penthouse");
+        assert_eq!(h.position, [14.0, 27.0, 3.0]);
+        assert_eq!(m.page(), &Page::Main, "back after the trip");
+        select(&mut m, &mut c, &mut h, "Travel");
+        select(&mut m, &mut c, &mut h, "Skyline Penthouse");
+        assert_eq!(m.page(), &Page::Travel, "a refusal stays on the page");
+        assert!(h.notes.last().unwrap().contains("there already"));
+        c.options.language = Lang::De;
+        assert_eq!(m.screen(&c, &mut h).title, "Reisen");
+        c.options.fast_travel_enabled = false;
+        m.press(Key::Back, &mut c, &mut h);
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(!s.contains("Reisen"), "switched off: {s}");
     }
 
     #[test]

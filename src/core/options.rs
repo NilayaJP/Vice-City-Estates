@@ -13,6 +13,9 @@
 //! rest_max_hours = 12      # the longest single rest or wait, 1 to 12 (old name: max_skip_hours)
 //! rest_effect_enabled = on # resting gives a recovery effect
 //! storage_enabled = on     # a stash and a safe at every home you own or rent
+//! fast_travel_enabled = on # travel between your homes from the menu
+//! fast_travel_cost = 0     # dollars per trip, 0 to 10000
+//! fast_travel_cooldown_minutes = 0   # game minutes between two trips, 0 to 1440
 //! language = en            # en or de
 //! ```
 
@@ -101,7 +104,18 @@ pub struct Options {
     pub rest_effect_enabled: bool,
     /// A stash and a safe at every home (see `storage`).
     pub storage_enabled: bool,
+    /// Travel between held homes (see `travel`).
+    pub fast_travel_enabled: bool,
+    /// Dollars per trip, 0 to [`MAX_TRAVEL_COST`].
+    pub fast_travel_cost: i64,
+    /// Game minutes between two trips, 0 to [`MAX_TRAVEL_COOLDOWN`].
+    pub fast_travel_cooldown_minutes: u32,
 }
+
+/// The highest fare the options may set.
+pub const MAX_TRAVEL_COST: i64 = 10_000;
+/// The longest cooldown between two trips (one game day).
+pub const MAX_TRAVEL_COOLDOWN: u32 = 1_440;
 
 /// No single rest is longer than this, whatever the options say, so one skip can never cross
 /// more than one month end.
@@ -122,6 +136,9 @@ impl Default for Options {
             rest_max_hours: MAX_REST_HOURS,
             rest_effect_enabled: true,
             storage_enabled: true,
+            fast_travel_enabled: true,
+            fast_travel_cost: 0,
+            fast_travel_cooldown_minutes: 0,
         }
     }
 }
@@ -186,6 +203,18 @@ pub fn parse(text: &str) -> (Options, Vec<String>) {
             "storage_enabled" => match switch(value) {
                 Some(v) => o.storage_enabled = v,
                 None => bad(&mut notes),
+            },
+            "fast_travel_enabled" => match switch(value) {
+                Some(v) => o.fast_travel_enabled = v,
+                None => bad(&mut notes),
+            },
+            "fast_travel_cost" => match value.parse::<i64>() {
+                Ok(v) if (0..=MAX_TRAVEL_COST).contains(&v) => o.fast_travel_cost = v,
+                _ => bad(&mut notes),
+            },
+            "fast_travel_cooldown_minutes" => match value.parse::<u32>() {
+                Ok(v) if v <= MAX_TRAVEL_COOLDOWN => o.fast_travel_cooldown_minutes = v,
+                _ => bad(&mut notes),
             },
             // `max_skip_hours` is the first name of this option, still read
             "rest_max_hours" | "max_skip_hours" => match value.parse::<u32>() {
@@ -305,6 +334,27 @@ mod tests {
         assert!(notes.is_empty() && !o.storage_enabled);
         let (o, notes) = parse("storage_enabled = sometimes\n");
         assert!(o.storage_enabled && notes.len() == 1);
+    }
+
+    #[test]
+    fn fast_travel_options_have_defaults_and_limits() {
+        let d = Options::default();
+        assert!(d.fast_travel_enabled);
+        assert_eq!((d.fast_travel_cost, d.fast_travel_cooldown_minutes), (0, 0));
+        let (o, notes) = parse(
+            "fast_travel_enabled = off\nfast_travel_cost = 10000\nfast_travel_cooldown_minutes = 1440\n",
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!o.fast_travel_enabled);
+        assert_eq!(
+            (o.fast_travel_cost, o.fast_travel_cooldown_minutes),
+            (10_000, 1_440)
+        );
+        let (o, notes) = parse(
+            "fast_travel_cost = 10001\nfast_travel_cost = -1\nfast_travel_cost = 99999999999999999999\nfast_travel_cooldown_minutes = 1441\nfast_travel_cooldown_minutes = -5\nfast_travel_enabled = later\n",
+        );
+        assert_eq!(o, Options::default());
+        assert_eq!(notes.len(), 6, "{notes:?}");
     }
 
     #[test]

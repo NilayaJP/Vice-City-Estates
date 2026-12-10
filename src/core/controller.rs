@@ -20,6 +20,7 @@ use super::state::{
 };
 use super::storage::{self, StorageRefusal};
 use super::text::Msg;
+use super::travel::{self, TravelRefusal};
 
 /// What the game side offers.
 pub trait Host {
@@ -71,6 +72,13 @@ pub trait Host {
     /// side cannot list the inventory.
     fn carried_items(&self) -> Vec<(String, u32)> {
         Vec::new()
+    }
+    /// Moves the player (and the vehicle they sit in, if the game can) to `pos`; `false` if the
+    /// game did not do it.
+    fn travel_to(&mut self, pos: [f32; 3]) -> bool;
+    /// The player sits in a vehicle.
+    fn in_vehicle(&self) -> bool {
+        false
     }
 }
 
@@ -621,25 +629,120 @@ impl Controller {
         let pos = host
             .player_position()
             .filter(|p| p.iter().all(|v| v.is_finite()));
-        let held = self.catalog.properties.iter().filter(|p| {
-            let owned = self.state.owned(&p.id).is_some() && !self.state.in_forced_sale(&p.id);
-            owned || self.state.lease(&p.id).is_some()
-        });
+        let held = self
+            .catalog
+            .properties
+            .iter()
+            .filter(|p| self.is_home(&p.id));
         for p in held {
-            let near = pos.is_some_and(|at| {
-                distance(p.entrance, at) <= ENTRANCE_RADIUS
-                    || p.door.is_some_and(|d| distance(d, at) <= ENTRANCE_RADIUS)
-                    || p.bounds.is_some_and(|b| b.contains(at))
-            });
-            if near
-                || p.interior
-                    .as_deref()
-                    .is_some_and(|i| host.player_in_interior(i))
-            {
+            if at_property(host, p, pos) {
                 return Some(p.id.clone());
             }
         }
         None
+    }
+
+    /// Owned (and not being sold by the bank) or leased.
+    fn is_home(&self, id: &str) -> bool {
+        let owned = self.state.owned(id).is_some() && !self.state.in_forced_sale(id);
+        owned || self.state.lease(id).is_some()
+    }
+
+    /// The homes fast travel can reach (held, with a door spot), in catalog order: id, name and
+    /// whole metres from the player (if the position is known).
+    pub fn travel_targets(&self, host: &mut dyn Host) -> Vec<(String, String, Option<u32>)> {
+        let pos = host.player_position();
+        self.catalog
+            .properties
+            .iter()
+            .filter(|p| self.is_home(&p.id))
+            .filter_map(|p| {
+                let door = p.door?;
+                let metres = pos.and_then(|at| travel::metres(at, door));
+                Some((p.id.clone(), p.name.clone(), metres))
+            })
+            .collect()
+    }
+
+    fn check_travel(
+        &self,
+        host: &mut dyn Host,
+        id: &str,
+    ) -> Result<([f32; 3], Option<i64>), TravelRefusal> {
+        if self.frozen || !self.options.fast_travel_enabled {
+            return Err(TravelRefusal::Off);
+        }
+        if self.state.viewing.is_some() {
+            return Err(TravelRefusal::Viewing);
+        }
+        if !host.calm() {
+            return Err(TravelRefusal::NotCalm);
+        }
+        let p = self
+            .catalog
+            .get(id)
+            .filter(|_| self.is_home(id))
+            .ok_or(TravelRefusal::NotHeld)?;
+        let door = p.door.ok_or(TravelRefusal::NoDoorSpot)?;
+        let pos = host
+            .player_position()
+            .filter(|p| p.iter().all(|v| v.is_finite()));
+        if at_property(host, p, pos) {
+            return Err(TravelRefusal::AlreadyThere);
+        }
+        let inside = self.catalog.properties.iter().any(|q| {
+            q.interior
+                .as_deref()
+                .is_some_and(|i| host.player_in_interior(i))
+        });
+        if inside {
+            return Err(TravelRefusal::Inside);
+        }
+        let now = host.clock().map(|c| c.minute_index());
+        if self.options.fast_travel_cooldown_minutes > 0 {
+            let now = now.ok_or(TravelRefusal::NoClock)?;
+            let minutes = travel::cooldown_left(&self.options, self.state.last_travel, now);
+            if minutes > 0 {
+                return Err(TravelRefusal::TooSoon { minutes });
+            }
+        }
+        Ok((door, now))
+    }
+
+    /// Fast travel to the door spot of another held home. The fare is charged first; if the game
+    /// then does not move the player, the fare is credited back (and a failed refund is
+    /// reported). The trip time is kept for the cooldown.
+    pub fn travel(&mut self, host: &mut dyn Host, id: &str) -> Result<(), TravelRefusal> {
+        let (door, now) = match self.check_travel(host, id) {
+            Ok(x) => x,
+            Err(r) => {
+                self.say(host, Msg::TravelRefused(r));
+                return Err(r);
+            }
+        };
+        let fare = travel::cost(&self.options);
+        if fare > 0 && !host.charge(fare) {
+            self.say(host, Msg::TravelRefused(TravelRefusal::ChargeFailed));
+            return Err(TravelRefusal::ChargeFailed);
+        }
+        if !host.travel_to(door) {
+            if fare > 0 && !host.credit(fare) {
+                self.say(host, Msg::TravelRefundFailed { amount: fare });
+            }
+            self.say(host, Msg::TravelRefused(TravelRefusal::GameRefused));
+            return Err(TravelRefusal::GameRefused);
+        }
+        if now.is_some() {
+            self.state.last_travel = now;
+        }
+        let name = self.name(id);
+        self.say(host, Msg::Travelled { name, fare });
+        if fare > 0 {
+            self.after_money_change(host);
+        } else {
+            self.save_state();
+        }
+        Ok(())
     }
 
     /// Checks a rest: the hours the clock moves, the recovery level (0: none) and the clock now.
@@ -1038,6 +1141,20 @@ impl Controller {
     }
 }
 
+/// The player is at the property: within the entrance radius of its entrance or door spot,
+/// inside its bounds, or inside its interior as the game reports it.
+fn at_property(host: &mut dyn Host, p: &Property, pos: Option<[f32; 3]>) -> bool {
+    let near = pos.is_some_and(|at| {
+        distance(p.entrance, at) <= ENTRANCE_RADIUS
+            || p.door.is_some_and(|d| distance(d, at) <= ENTRANCE_RADIUS)
+            || p.bounds.is_some_and(|b| b.contains(at))
+    });
+    near || p
+        .interior
+        .as_deref()
+        .is_some_and(|i| host.player_in_interior(i))
+}
+
 /// A clock reading in order: date, then minutes of the day.
 fn moment(c: Clock) -> (GameDate, u32) {
     (c.date, c.minutes_of_day())
@@ -1090,6 +1207,12 @@ pub mod tests {
         pub refuse_give: bool,
         /// The most of one item the player can carry (a fuller pocket refuses `give_item`).
         pub carry_limit: u32,
+        pub refuse_travel: bool,
+        /// Every trip the mod asked for (target).
+        pub travels: Vec<[f32; 3]>,
+        pub vehicle: bool,
+        /// `clock` reports nothing (the game cannot tell the time).
+        pub no_clock: bool,
     }
 
     impl FakeHost {
@@ -1120,6 +1243,10 @@ pub mod tests {
                 refuse_take: false,
                 refuse_give: false,
                 carry_limit: 9_999,
+                refuse_travel: false,
+                travels: Vec::new(),
+                vehicle: false,
+                no_clock: false,
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
                 minutes: 22 * 60,
@@ -1157,6 +1284,9 @@ pub mod tests {
             Some(self.date)
         }
         fn clock(&mut self) -> Option<Clock> {
+            if self.no_clock {
+                return None;
+            }
             Some(Clock {
                 date: self.date,
                 hour: self.minutes / 60,
@@ -1284,6 +1414,18 @@ pub mod tests {
         }
         fn carried_items(&self) -> Vec<(String, u32)> {
             self.inventory.clone()
+        }
+        fn travel_to(&mut self, pos: [f32; 3]) -> bool {
+            self.travels.push(pos);
+            if self.refuse_travel {
+                return false;
+            }
+            self.position = pos;
+            self.interior = None;
+            true
+        }
+        fn in_vehicle(&self) -> bool {
+            self.vehicle
         }
     }
 

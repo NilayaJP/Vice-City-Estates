@@ -65,6 +65,24 @@ impl Clock {
     pub fn minutes_of_day(&self) -> u32 {
         self.hour * 60 + self.minute
     }
+
+    /// Minutes since 1970-01-01 00:00 of the game calendar (negative before), for cooldowns on
+    /// the game clock. Hours and minutes out of range are clamped to the day.
+    pub fn minute_index(&self) -> i64 {
+        days_from_civil(self.date) * 1440 + i64::from(self.minutes_of_day().min(1439))
+    }
+}
+
+/// Days since 1970-01-01 (the proleptic Gregorian calendar; H. Hinnant's algorithm).
+pub fn days_from_civil(d: GameDate) -> i64 {
+    let (m, day) = (i64::from(d.month), i64::from(d.day));
+    let y = i64::from(d.year) - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 #[cfg(test)]
@@ -102,5 +120,24 @@ mod tests {
             minute: 30,
         };
         assert_eq!(c.minutes_of_day(), 1110);
+    }
+
+    #[test]
+    fn minute_indices_count_across_days_months_and_leap_years() {
+        let at = |y, m, d, h, min| {
+            Clock {
+                date: GameDate::new(y, m, d).unwrap(),
+                hour: h,
+                minute: min,
+            }
+            .minute_index()
+        };
+        assert_eq!(at(1970, 1, 1, 0, 0), 0);
+        assert_eq!(at(1970, 1, 2, 0, 0), 1440);
+        assert_eq!(at(1969, 12, 31, 23, 59), -1);
+        assert_eq!(at(2026, 3, 1, 0, 0) - at(2026, 2, 28, 23, 0), 60);
+        assert_eq!(at(2024, 3, 1, 0, 0) - at(2024, 2, 28, 0, 0), 2 * 1440);
+        assert_eq!(at(2027, 1, 1, 0, 0) - at(2026, 1, 1, 0, 0), 365 * 1440);
+        assert_eq!(days_from_civil(GameDate::new(2000, 3, 1).unwrap()), 11_017);
     }
 }

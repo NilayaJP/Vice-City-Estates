@@ -4,6 +4,7 @@ use super::rest::RestRefusal;
 use super::skip::SkipRefusal;
 use super::state::Refusal;
 use super::storage::StorageRefusal;
+use super::travel::TravelRefusal;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lang {
@@ -148,6 +149,16 @@ pub enum Msg {
         kinds: u32,
         cash: i64,
     },
+    /// Arrived at a home by fast travel; `fare` was charged.
+    Travelled {
+        name: String,
+        fare: i64,
+    },
+    TravelRefused(TravelRefusal),
+    /// The game did not move the player and the fare could not be given back.
+    TravelRefundFailed {
+        amount: i64,
+    },
     Saved,
     SaveFailed,
     NotAtAProperty,
@@ -264,6 +275,16 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
         Msg::CustodyLeft { kinds, cash } => pick(
             format!("Still in custody (the game could not take it now): {kinds} kind(s) of item and {}.", money(*cash)),
             format!("Noch in Verwahrung (das Spiel konnte es gerade nicht annehmen): {kinds} Sorte(n) Gegenstände und {}.", money(*cash)),
+        ),
+        Msg::Travelled { name, fare: 0 } => pick(format!("You travelled to {name}."), format!("Du bist nach {name} gereist.")),
+        Msg::Travelled { name, fare } => pick(
+            format!("You travelled to {name} for {}.", money(*fare)),
+            format!("Du bist für {} nach {name} gereist.", money(*fare)),
+        ),
+        Msg::TravelRefused(r) => travel_refusal(de, r),
+        Msg::TravelRefundFailed { amount } => pick(
+            format!("The trip did not happen, and the fare of {} could not be given back.", money(*amount)),
+            format!("Die Reise hat nicht stattgefunden, und der Fahrpreis von {} konnte nicht zurückgegeben werden.", money(*amount)),
         ),
         Msg::Saved => pick("Game saved.".into(), "Spiel gespeichert.".into()),
         Msg::SaveFailed => pick("Saving was not possible right now.".into(), "Speichern war gerade nicht möglich.".into()),
@@ -469,6 +490,56 @@ fn storage_refusal(de: bool, r: &StorageRefusal) -> String {
     }
 }
 
+fn travel_refusal(de: bool, r: &TravelRefusal) -> String {
+    let pick = |en: String, d: String| if de { d } else { en };
+    match r {
+        TravelRefusal::Off => pick(
+            "Fast travel is switched off in the options.".into(),
+            "Schnellreisen ist in den Optionen ausgeschaltet.".into(),
+        ),
+        TravelRefusal::Viewing => pick(
+            "Not during a viewing.".into(),
+            "Nicht während einer Besichtigung.".into(),
+        ),
+        TravelRefusal::NotCalm => pick(
+            "Not now: you are wanted or in a fight.".into(),
+            "Jetzt nicht: du wirst gesucht oder bist in einem Kampf.".into(),
+        ),
+        TravelRefusal::NotHeld => pick(
+            "You can only travel to a home you own or rent.".into(),
+            "Reisen geht nur zu einem Zuhause, das dir gehört oder das du mietest.".into(),
+        ),
+        TravelRefusal::NoDoorSpot => pick(
+            "That home has no spot to arrive at yet.".into(),
+            "Dieses Zuhause hat noch keinen Ankunftsplatz.".into(),
+        ),
+        TravelRefusal::AlreadyThere => pick(
+            "You are there already.".into(),
+            "Du bist schon dort.".into(),
+        ),
+        TravelRefusal::Inside => pick(
+            "Go outside first.".into(),
+            "Geh zuerst nach draußen.".into(),
+        ),
+        TravelRefusal::TooSoon { minutes } => pick(
+            format!("Too soon: wait {minutes} more game minutes."),
+            format!("Zu früh: noch {minutes} Spielminuten warten."),
+        ),
+        TravelRefusal::NoClock => pick(
+            "The game time is unknown right now.".into(),
+            "Die Spielzeit ist gerade unbekannt.".into(),
+        ),
+        TravelRefusal::ChargeFailed => pick(
+            "The fare could not be paid; you stay here.".into(),
+            "Der Fahrpreis konnte nicht bezahlt werden; du bleibst hier.".into(),
+        ),
+        TravelRefusal::GameRefused => pick(
+            "The game could not move you right now.".into(),
+            "Das Spiel konnte dich gerade nicht bewegen.".into(),
+        ),
+    }
+}
+
 fn skip_refusal(de: bool, r: &SkipRefusal) -> String {
     let pick = |en: String, d: String| if de { d } else { en };
     match r {
@@ -605,6 +676,15 @@ mod tests {
             Msg::GoodsInCustody { name: "A".into() },
             Msg::CustodyClaimed { kinds: 1, cash: 5 },
             Msg::CustodyLeft { kinds: 1, cash: 0 },
+            Msg::Travelled {
+                name: "A".into(),
+                fare: 0,
+            },
+            Msg::Travelled {
+                name: "A".into(),
+                fare: 50,
+            },
+            Msg::TravelRefundFailed { amount: 50 },
             Msg::Saved,
             Msg::SaveFailed,
             Msg::NotAtAProperty,
@@ -688,6 +768,23 @@ mod tests {
             S::NothingInCustody,
         ] {
             let (en, de) = (storage_refusal(false, &r), storage_refusal(true, &r));
+            assert!(!en.is_empty() && !de.is_empty() && en != de, "{r:?}");
+        }
+        use TravelRefusal as T;
+        for r in [
+            T::Off,
+            T::Viewing,
+            T::NotCalm,
+            T::NotHeld,
+            T::NoDoorSpot,
+            T::AlreadyThere,
+            T::Inside,
+            T::TooSoon { minutes: 5 },
+            T::NoClock,
+            T::ChargeFailed,
+            T::GameRefused,
+        ] {
+            let (en, de) = (travel_refusal(false, &r), travel_refusal(true, &r));
             assert!(!en.is_empty() && !de.is_empty() && en != de, "{r:?}");
         }
         assert_eq!(Lang::parse("Deutsch"), Some(Lang::De));
