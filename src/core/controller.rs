@@ -628,8 +628,12 @@ impl Controller {
         None
     }
 
-    /// Checks a rest: the hours the clock moves and the recovery level (0: none).
-    fn plan_rest(&self, host: &mut dyn Host, target: RestTarget) -> Result<(u32, u8), RestRefusal> {
+    /// Checks a rest: the hours the clock moves, the recovery level (0: none) and the clock now.
+    fn plan_rest(
+        &self,
+        host: &mut dyn Host,
+        target: RestTarget,
+    ) -> Result<(u32, u8, Clock), RestRefusal> {
         if !self.options.time_skip_enabled {
             return Err(RestRefusal::Off);
         }
@@ -647,7 +651,7 @@ impl Controller {
         } else {
             0
         };
-        Ok((hours, level))
+        Ok((hours, level, now))
     }
 
     /// Rest or wait at a home the player owns or rents: the game moves the clock forward, then
@@ -657,14 +661,19 @@ impl Controller {
         if self.frozen {
             return Err(RestRefusal::Off);
         }
-        let (hours, level) = match self.plan_rest(host, target) {
+        let (hours, level, before) = match self.plan_rest(host, target) {
             Ok(x) => x,
             Err(r) => {
                 self.say(host, Msg::RestRefused(r));
                 return Err(r);
             }
         };
-        if !host.skip_time(hours) {
+        // a game that says yes but did not move the clock gave no rest either
+        let moved = host.skip_time(hours)
+            && host
+                .clock()
+                .is_some_and(|after| moment(after) > moment(before));
+        if !moved {
             self.say(host, Msg::RestRefused(RestRefusal::GameRefused));
             return Err(RestRefusal::GameRefused);
         }
@@ -803,6 +812,11 @@ impl Controller {
     }
 }
 
+/// A clock reading in order: date, then minutes of the day.
+fn moment(c: Clock) -> (GameDate, u32) {
+    (c.date, c.minutes_of_day())
+}
+
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
@@ -839,6 +853,8 @@ pub mod tests {
         /// Every vehicle move the mod asked for: (key, target, done).
         pub moves: Vec<(u32, [f32; 3], bool)>,
         pub refuse_skip: bool,
+        /// `skip_time` says yes but the clock does not move.
+        pub stuck_clock: bool,
         pub refuse_rest: bool,
         /// Every rest effect given (level).
         pub rests: Vec<u8>,
@@ -856,6 +872,7 @@ pub mod tests {
                 file_at_enter: None,
                 moves: Vec::new(),
                 refuse_skip: false,
+                stuck_clock: false,
                 refuse_rest: false,
                 rests: Vec::new(),
                 money: 10_000_000,
@@ -982,7 +999,7 @@ pub mod tests {
             done
         }
         fn skip_time(&mut self, hours_forward: u32) -> bool {
-            !self.refuse_skip && self.add_time(hours_forward, 0)
+            !self.refuse_skip && (self.stuck_clock || self.add_time(hours_forward, 0))
         }
         fn calm(&self) -> bool {
             self.calm
@@ -1242,6 +1259,23 @@ pub mod tests {
         assert_eq!(c.rest(&mut h, RestTarget::Hours(2)), Ok(2));
         assert!(h.rests.is_empty(), "no effect asked for");
         assert!(h.notes.last().unwrap().contains("2 h passed"));
+    }
+
+    #[test]
+    fn a_skip_the_game_reports_but_does_not_do_gives_no_rest() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.tick(&mut h);
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        at_door(&c, &mut h, "loft_01");
+        let (state, clock) = (c.state.clone(), (h.date, h.minutes));
+        h.stuck_clock = true;
+        assert_eq!(
+            c.rest(&mut h, RestTarget::Hours(2)),
+            Err(RestRefusal::GameRefused)
+        );
+        assert_eq!((&c.state, (h.date, h.minutes)), (&state, clock));
+        assert!(h.rests.is_empty(), "no effect without time passing");
+        assert!(h.notes.last().unwrap().contains("did not let time pass"));
     }
 
     #[test]
