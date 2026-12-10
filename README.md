@@ -2,57 +2,79 @@
 
 # Vice City Estates
 
-A real-estate mod for the single-player game: buy, move into, furnish, upgrade, rent out and sell properties, each with a gameplay use (save, skip time, garage, storage, fast travel, rest, visitors).
-Status: **early development.** The game-independent logic of the first round (viewing, buying, renting, bills, eviction, events, save file, menu pages) is written and tested. The game side that carries it out (entering and leaving interiors, moving vehicles, paying) is still being found out with read-only probes; until it exists the mod does not change the game.
+Buy, rent, furnish, upgrade and sell homes in the single-player game. Every home you hold is more than a number on a screen: it is a place to save, sleep, wait out the night, store your things, park your cars and travel from.
 
-## What the first round does
-- **Viewing.** Look at any property from the inside for free, as often as you like, and buy or rent from inside it.
-- **Buy or rent.** Buying can be financed with a loan. Renting costs a monthly rent that includes the running costs, plus a deposit of two months that is refunded minus any arrears.
-- **Patient eviction.** Three missed months are tolerated, the fourth loses the home. An owner is not wiped out: the property is sold at market value and the rest after loan and fees is paid out. A renter loses the deposit that covers the arrears.
-- **Parking.** Each property has parking zones (outdoor and garage). Cars stay where they are; the mod counts the registered vehicles per zone and warns when a zone is full.
-- **Events.** Burglary (cash and damage, reduced by alarm and insurance), weather damage (season and coast) and neighbour complaints. Raids and gang attacks exist but are off by default.
-- **Save file.** A small versioned text file next to the game save; a newer file is never overwritten and a broken one is moved aside.
-- **Catalog and checker** (round 2). Only houses checked as usable on a supervised visit are offered; the rest say why not. `cargo run --example catalog_check -- FILE` checks a catalog; the format is in [`docs/catalog-format.md`](docs/catalog-format.md).
-- **Rest and wait** (round 2). At a home you own or rent: until morning, noon, evening or night, or 1, 3 or 6 hours (12 at most), with a recovery effect that grows with the house. Bills of a month end it crosses are charged once, as usual.
+It is a small self-contained mod for the larp mod loader, built in Rust with no dependencies. Texts are in English and German.
 
-- **Storage** (round 2). Every home you own or rent has a stash for items (slots by price, 999 per slot) and a safe for cash. Goods of a home you lose or give up are kept in custody until you claim them at any of your homes. Burglars only take the cash you carry. Limit: loading an older game save after storing something can leave stash and pockets out of step; the mod warns only when the game did not confirm saving.
-- **Fast travel** (round 2). From outside, travel to the door spot of any other home you own or rent; a fare and a cooldown on the game clock can be set in the options (both off by default).
-- **Upgrades and furnishing** (round 2). At a home: alarm, security, comfort, storage and parking upgrades in levels (renters only the first alarm and comfort level, lost with the lease), and furnishing sets named in the catalog that you buy and switch on and off. Never refunded.
-- **Value and selling** (round 2). A home is worth its market price plus half of what its upgrades cost. Sell standing at it, after a page that shows price, loan, agent's fee and what you get. Optional buyer offers twice a game year (off by default).
+## What you can do
 
-Later rounds: save, phone app.
+**Find a home**
+- **View first.** Look at any listed property from the inside, as often as you like, for free. Buy or rent from inside it.
+- **Buy or rent.** Buy outright or with a loan. Rent for a monthly rate that includes the running costs, with a deposit of two months that comes back minus any arrears.
+- **Only real, checked houses.** The catalog offers houses that were visited and found usable. Everything else says why it is not available.
 
-Design and plan: [`docs/superpowers/specs/2026-12-10-first-round-design.md`](docs/superpowers/specs/2026-12-10-first-round-design.md), [`docs/superpowers/plans/2026-12-10-first-round-logic.md`](docs/superpowers/plans/2026-12-10-first-round-logic.md). The long-term design document is in [`docs/Designdokument-de.md`](docs/Designdokument-de.md) (German).
+**Live there**
+- **Rest and wait.** In your own or rented home, sleep until morning, noon, evening or night, or wait 1, 3 or 6 hours (12 at most). The recovery effect grows with the house. Bills that fall due while you wait are charged once, as always.
+- **Storage.** Every home has a stash for items (slots by price, 999 of a kind per slot) and a safe for cash. If you lose or give up a home, your things wait in custody until you claim them at any of your other homes.
+- **Parking.** Each property has outdoor and garage parking zones. The mod counts your registered vehicles per zone and warns when a zone is full. It never removes a car.
+- **Fast travel.** From outside, travel to the door of any other home you own or rent. Fare and cooldown are options.
 
-## How it runs
-The mod is a self-contained Rust DLL (no dependencies) for the `mods\` folder. It is loaded by the community larp mod loader (`xinput1_4.dll` proxy by Koscheiles, used unchanged). Everything the mod needs from the game is found at run time by byte patterns and hashes; the values that identify the game build live in a private settings file that is not part of this repository.
+**Make it yours**
+- **Upgrades.** Alarm, security, comfort, storage and parking, each in levels. Renters get the first alarm and comfort level, which end with the lease.
+- **Furnishing sets.** Houses can offer sets of furniture that you buy once and switch on and off.
 
-The code is split in two:
-- `src/core/`: pure logic (state, economy, events, parking, menu, save file) behind a `Host` trait. It has no game access and is tested with a fake host.
-- the rest of `src/`: probes and the game-side host that will implement `Host` (script command calls, memory reads, a read-only query channel used for investigation).
+**Money and risk**
+- **Bills and patience.** Three missed months are tolerated; the fourth loses the home. An owner is not wiped out: the property is sold at market value and the rest after loan and fees is paid out. A renter loses the deposit that covers the arrears.
+- **Market value.** A home is worth its market price, which moves per district, plus half of what you spent on upgrades.
+- **Selling.** Sell standing at the home. A page shows the price, your loan, the agent's fee and what you get before you confirm. Optional buyer offers can arrive twice a game year.
+- **Events.** Burglary (cash and damage, reduced by alarm and insurance), weather damage by season and coast, and neighbour complaints. Raids and gang attacks exist but are off by default. Every event type can be switched off.
 
-## Game connection
-Status: **written and unit-tested against fakes, not yet tried in the game.** `src/estates/` holds the real host for the rules (script commands, memory reads, the cash wallet, the interior pool, the vehicle list), a mover that puts the player into and out of interiors over several frames, and the driver that runs the menu and the rules from the frame hook behind a panic guard. It is off unless the private settings file says `estates_enabled = on`; without a catalog file it stays idle. Features the private file does not configure, or that are not proven in the game (moving parked cars, rest effects, item storage), are refused and named in the log. The menu keys count only while the game's window is in front; a move that lands wrong puts the player back, and a trip's fare is saved as owed back until the trip is done. Design: [`docs/superpowers/specs/2026-12-11-game-connection-design.md`](docs/superpowers/specs/2026-12-11-game-connection-design.md).
+## Safe by design
+- **Your save is protected.** The mod keeps its own small versioned text file next to the game save. A newer file is never overwritten, and a damaged one is moved aside, not deleted.
+- **Money is handled in order.** The mod checks, the game charges or pays, and only then the mod records it. A refused payment changes nothing; a refund that could not be paid is kept and retried.
+- **It cannot take the game down.** The rules run behind a panic guard. If something goes wrong, the mod switches itself off and logs why.
+- **Off until you turn it on.** The mod does nothing unless the settings file says so.
 
-## Build and test
-```
-cargo test
-cargo build --release   # target/release/estates.dll
-```
-Tests never start the game.
+## Installation
+You need the game, the larp mod loader (the `xinput1_4.dll` proxy by Koscheiles, used unchanged) and the files below in the loader's `mods` folder:
 
-## Ground rules
-- No game files, assets, offsets or data tables in this repository. Everything the mod needs from the game is found at run time.
-- Only original code, original data files and original text.
-- The mod must work with the unmodified loader on stock larp. It may use extra help from our port's own mod API when that is present, but never requires it.
+| File | What it is |
+|---|---|
+| `estates.dll` | the mod (build it, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) |
+| `estates-properties.txt` | your property catalog ([format](docs/catalog-format.md)) |
+| `estates-options.txt` | optional settings, see below |
+| `estates.private.ini` | values that identify your game build; they are not part of this repository |
 
-## Milestones (from the design document)
-1. Prototype: buy one property, save there, skip time
-2. Vertical slice: five properties, garage, storage, fast travel, menu
-3. Economy: running costs, financing, value changes, selling
-4. Furnishing: renovation and props inside existing interiors
-5. Events: burglary, raid, rivals, storms (separate modules)
-6. Polish: more properties, texts, balancing, options
+The catalog describes real places in your game. You write it on your own PC after visiting houses, and it never goes into the repository. Check it with `cargo run --example catalog_check -- estates-properties.txt` before you play.
+
+To switch the mod on, set `estates_enabled = on` in the `[estates]` section of the settings file.
+
+## Playing
+Press **F6** while the game window is in front to open and close the menu. Move with **NumPad 8** (up) and **NumPad 2** (down), select with **NumPad 5** and go back with **NumPad 4**. All five keys can be changed in the `[estates]` section of the settings file (`menu_key`, `up_key`, `down_key`, `select_key`, `back_key`). The keys only count while the game window is in front. The menu shows what is possible where you stand: viewing and buying, the Rest, Storage, Upgrades and Furnishing pages at home, Travel and Sell.
+
+## Options
+Put these in `estates-options.txt`, one `key value` per line.
+
+| Option | Meaning |
+|---|---|
+| `language` | `en` or `de` |
+| `price_percent` | scales all prices (25 to 400) |
+| `running_costs`, `interest` | `off`, `low`, `normal`, `high` |
+| `events` | `all`, `none`, or a list of `burglary raid gang weather complaint` |
+| `time_skip_enabled`, `rest_effect_enabled` | switch rest and waiting, and its recovery effect |
+| `skip_max_hours`, `skip_cooldown_s`, `skip_needs_calm` | limits for waiting |
+| `rest_max_hours` | longest wait from the Rest page |
+| `storage_enabled` | switch storage |
+| `fast_travel_enabled`, `fast_travel_cost`, `fast_travel_cooldown_minutes` | fast travel, its fare and its cooldown (fare and cooldown off by default) |
+| `upgrades_enabled`, `upgrade_cost_percent` | upgrades and their price (10 to 300 percent) |
+| `broker_fee_percent` | agent's fee when selling (0 to 10) |
+| `offers_enabled` | buyer offers, off by default |
+
+## Documents
+- [Property catalog format](docs/catalog-format.md)
+- [Development notes: architecture, build, tests, rules, milestones](docs/DEVELOPMENT.md)
+- [Design document (German)](docs/Designdokument-de.md)
+- Design notes per round: [`docs/superpowers/specs/`](docs/superpowers/specs/)
 
 ## License
 Not chosen yet (all rights reserved until then).
