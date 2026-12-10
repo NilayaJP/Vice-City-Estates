@@ -45,8 +45,38 @@ pub enum Msg {
         name: String,
         in_a_row: u32,
     },
-    Foreclosed {
+    LeaseMissed {
         name: String,
+        in_a_row: u32,
+    },
+    /// The bank sold an owner's property after too many missed payments.
+    ForcedSale {
+        name: String,
+        payout: i64,
+    },
+    /// A renter lost the lease after too many missed rents.
+    Evicted {
+        name: String,
+    },
+    /// Cars in the property's parking zones that the game could not move to the door.
+    CarsLeftBehind {
+        name: String,
+        count: u32,
+    },
+    Viewing {
+        name: String,
+    },
+    ViewingEnded {
+        name: String,
+    },
+    Rented {
+        name: String,
+        rent: i64,
+        deposit: i64,
+    },
+    LeaseEnded {
+        name: String,
+        refund: i64,
     },
     LoanPaidOff {
         name: String,
@@ -115,7 +145,32 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
             format!("Payment for {name} missed ({in_a_row} in a row). {} are tolerated; one more and you lose it.", super::economy::GRACE_MONTHS),
             format!("Zahlung für {name} ausgeblieben ({in_a_row} in Folge). {} werden geduldet; eine mehr und du verlierst sie.", super::economy::GRACE_MONTHS),
         ),
-        Msg::Foreclosed { name } => pick(format!("The bank took {name} back."), format!("Die Bank hat {name} zurückgeholt.")),
+        Msg::LeaseMissed { name, in_a_row } => pick(
+            format!("Rent for {name} missed ({in_a_row} in a row). {} are tolerated; one more and you are evicted.", super::economy::GRACE_MONTHS),
+            format!("Miete für {name} ausgeblieben ({in_a_row} in Folge). {} werden geduldet; eine mehr und du fliegst raus.", super::economy::GRACE_MONTHS),
+        ),
+        Msg::ForcedSale { name, payout } => pick(
+            format!("The bank sold {name} because of the missed payments. You receive {} after the loan and the fees.", money(*payout)),
+            format!("Die Bank hat {name} wegen der ausgebliebenen Zahlungen verkauft. Du erhältst {} nach Kredit und Gebühren.", money(*payout)),
+        ),
+        Msg::Evicted { name } => pick(
+            format!("You were evicted from {name}. The deposit is kept."),
+            format!("Du wurdest aus {name} geworfen. Die Kaution ist einbehalten."),
+        ),
+        Msg::CarsLeftBehind { name, count } => pick(
+            format!("{count} car(s) could not be moved from {name}; they still stand in its parking."),
+            format!("{count} Auto(s) konnten nicht von {name} weggebracht werden; sie stehen noch dort."),
+        ),
+        Msg::Viewing { name } => pick(format!("Viewing {name}. Leave through the menu."), format!("Besichtigung von {name}. Verlassen über das Menü.")),
+        Msg::ViewingEnded { name } => pick(format!("You left {name}."), format!("Du hast {name} verlassen.")),
+        Msg::Rented { name, rent, deposit } => pick(
+            format!("You rent {name} for {} a month (utilities included). Deposit paid: {}.", money(*rent), money(*deposit)),
+            format!("Du mietest {name} für {} im Monat (Nebenkosten inklusive). Kaution bezahlt: {}.", money(*rent), money(*deposit)),
+        ),
+        Msg::LeaseEnded { name, refund } => pick(
+            format!("The lease of {name} has ended. Deposit returned: {}.", money(*refund)),
+            format!("Der Mietvertrag für {name} ist beendet. Kaution zurück: {}.", money(*refund)),
+        ),
         Msg::LoanPaidOff { name } => pick(format!("The loan on {name} is paid off."), format!("Der Kredit für {name} ist abbezahlt.")),
         Msg::Burglary { name, loss } => pick(
             format!("Burglary at {name}: the thieves took {} in cash.", money(*loss)),
@@ -216,6 +271,14 @@ fn refusal(de: bool, r: &Refusal) -> String {
             "Not available: this property cannot be entered.".into(),
             "Nicht verfügbar: diese Immobilie kann man nicht betreten.".into(),
         ),
+        Refusal::NotAtEntrance => pick(
+            "Stand at the entrance of the property first.".into(),
+            "Stell dich zuerst an den Eingang der Immobilie.".into(),
+        ),
+        Refusal::DoorFailed => pick(
+            "Going in or out is not possible right now.".into(),
+            "Hinein- oder Hinausgehen ist gerade nicht möglich.".into(),
+        ),
     }
 }
 
@@ -285,7 +348,30 @@ mod tests {
                 name: "A".into(),
                 in_a_row: 2,
             },
-            Msg::Foreclosed { name: "A".into() },
+            Msg::LeaseMissed {
+                name: "A".into(),
+                in_a_row: 1,
+            },
+            Msg::ForcedSale {
+                name: "A".into(),
+                payout: 5,
+            },
+            Msg::Evicted { name: "A".into() },
+            Msg::CarsLeftBehind {
+                name: "A".into(),
+                count: 2,
+            },
+            Msg::Viewing { name: "A".into() },
+            Msg::ViewingEnded { name: "A".into() },
+            Msg::Rented {
+                name: "A".into(),
+                rent: 5,
+                deposit: 10,
+            },
+            Msg::LeaseEnded {
+                name: "A".into(),
+                refund: 10,
+            },
             Msg::LoanPaidOff { name: "A".into() },
             Msg::Burglary {
                 name: "A".into(),
@@ -355,6 +441,8 @@ mod tests {
             AlreadyRented,
             NotRented,
             NoInterior,
+            NotAtEntrance,
+            DoorFailed,
             DownPaymentTooLow { minimum: 1 },
         ] {
             assert!(!refusal(false, &r).is_empty() && !refusal(true, &r).is_empty());

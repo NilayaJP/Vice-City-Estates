@@ -95,6 +95,10 @@ pub enum Refusal {
     NotRented,
     /// The property has no walkable interior and is not offered.
     NoInterior,
+    /// The player must stand at the property's entrance.
+    NotAtEntrance,
+    /// The game could not move the player in or out right now.
+    DoorFailed,
 }
 
 /// How a purchase is paid.

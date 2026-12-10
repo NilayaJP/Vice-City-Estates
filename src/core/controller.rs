@@ -10,10 +10,12 @@ use super::calendar::{Clock, GameDate};
 use super::catalog::{self, Catalog, Property};
 use super::events::{self, Context, Event};
 use super::options::Options;
+use super::parking::{self, Tracked};
 use super::persist::{self, Loaded};
 use super::skip;
 use super::state::{
-    BillKind, Payment, Purchase, Refusal, Sale, Settled, State, Work, WorkKind, MAX_CATCH_UP,
+    BillKind, Payment, Purchase, Refusal, Rental, Sale, Settled, State, Viewing, Work, WorkKind,
+    MAX_CATCH_UP,
 };
 use super::text::Msg;
 
@@ -41,6 +43,16 @@ pub trait Host {
     /// What happened around the player's homes this month.
     fn event_context(&mut self, month_of_year: u32) -> Context;
     fn notify(&mut self, text: &str);
+    /// Puts the player inside the named interior (the host keeps the world loaded and waits
+    /// for ground and collision); `false` if that is not possible now.
+    fn enter_interior(&mut self, interior: &str) -> bool;
+    /// Puts the player outside at `door`; `false` if that is not possible now.
+    fn leave_interior(&mut self, door: [f32; 3]) -> bool;
+    fn player_in_interior(&mut self, interior: &str) -> bool;
+    /// The player's tracked vehicles (a snapshot that can be a minute old).
+    fn tracked_vehicles(&mut self) -> Vec<Tracked>;
+    /// Moves a parked vehicle to `to`; `false` if the game did not do it (the car stays).
+    fn move_vehicle(&mut self, key: u32, to: [f32; 3]) -> bool;
 }
 
 /// How close the player must be to a property's entrance to use it.
@@ -61,6 +73,9 @@ pub struct Controller {
 impl Controller {
     /// Starts from the files next to the DLL: the catalog and options are given, the state is
     /// loaded from `path` (None keeps everything in memory, for tests).
+    ///
+    /// The caller must call [`Controller::restore_after_load`] once the game can move the
+    /// player, so a viewing that was interrupted (a crash, a reload) ends at the door.
     pub fn start(
         catalog: Catalog,
         options: Options,
@@ -183,6 +198,7 @@ impl Controller {
         let month = host.today().map_or(0, |d| d.month_index());
         let (name, price, financed) = (self.name(id), plan.price, plan.loan.is_some());
         self.state.commit_buy(plan, month);
+        self.end_viewing_of(id);
         self.say(
             host,
             Msg::Bought {
@@ -237,6 +253,189 @@ impl Controller {
         );
         self.after_money_change(host);
         Ok(())
+    }
+
+    /// Buying or renting from inside ends the viewing; the player stays where they are.
+    fn end_viewing_of(&mut self, id: &str) {
+        if self.state.viewing.as_ref().is_some_and(|v| v.id == id) {
+            self.state.viewing = None;
+        }
+    }
+
+    /// Free, no time limit: the player at the entrance is put inside; the spot in front of the
+    /// door is remembered for leaving. Changes no money and no ownership.
+    pub fn view(&mut self, host: &mut dyn Host, id: &str) -> Result<(), Refusal> {
+        if self.frozen {
+            return Ok(());
+        }
+        let checked = (|| {
+            if self.state.viewing.is_some() {
+                return Err(Refusal::NothingToDo);
+            }
+            let p = self.catalog.get(id).ok_or(Refusal::UnknownProperty)?;
+            let interior = p.interior.clone().ok_or(Refusal::NoInterior)?;
+            let door = host.player_position().ok_or(Refusal::NotAtEntrance)?;
+            if distance(p.entrance, door) > ENTRANCE_RADIUS {
+                return Err(Refusal::NotAtEntrance);
+            }
+            Ok((interior, door))
+        })();
+        let (interior, door) = match checked {
+            Ok(x) => x,
+            Err(r) => {
+                self.refuse(host, r.clone());
+                return Err(r);
+            }
+        };
+        if !host.enter_interior(&interior) {
+            self.refuse(host, Refusal::DoorFailed);
+            return Err(Refusal::DoorFailed);
+        }
+        self.state.viewing = Some(Viewing {
+            id: id.to_string(),
+            door,
+        });
+        self.save_state();
+        let name = self.name(id);
+        self.say(host, Msg::Viewing { name });
+        Ok(())
+    }
+
+    /// Ends a viewing: the player is put back at the remembered door. `false` if there was no
+    /// viewing or the game could not move the player (the viewing then stays, to try again).
+    pub fn leave_view(&mut self, host: &mut dyn Host) -> bool {
+        let Some(v) = self.state.viewing.clone() else {
+            return false;
+        };
+        if !host.leave_interior(v.door) {
+            self.refuse(host, Refusal::DoorFailed);
+            return false;
+        }
+        self.state.viewing = None;
+        self.save_state();
+        let name = self.name(&v.id);
+        self.say(host, Msg::ViewingEnded { name });
+        true
+    }
+
+    /// After loading: a viewing that was still open (a crash, a reload) ends at the door, also
+    /// when the property is no longer in the catalog. Returns true if there was one.
+    pub fn restore_after_load(&mut self, host: &mut dyn Host) -> bool {
+        let Some(v) = self.state.viewing.take() else {
+            return false;
+        };
+        let _ = host.leave_interior(v.door);
+        self.save_state();
+        true
+    }
+
+    /// Rents a property: the deposit is charged now, the rent comes with the monthly bills.
+    pub fn rent(&mut self, host: &mut dyn Host, id: &str) -> Result<(), Refusal> {
+        if self.frozen {
+            return Ok(());
+        }
+        let available = host.available_money();
+        let progress = host.progress_percent();
+        let plan: Rental =
+            match self
+                .state
+                .prepare_rent(&self.catalog, &self.options, id, progress, available)
+            {
+                Ok(p) => p,
+                Err(r) => {
+                    self.refuse(host, r.clone());
+                    return Err(r);
+                }
+            };
+        if plan.deposit > 0 && !host.charge(plan.deposit) {
+            self.say(host, Msg::ChargeFailed);
+            return Err(Refusal::NotEnoughMoney {
+                needed: plan.deposit,
+                available,
+            });
+        }
+        let month = host.today().map_or(0, |d| d.month_index());
+        let (name, rent, deposit) = (self.name(id), plan.rent, plan.deposit);
+        self.state.commit_rent(plan, month);
+        self.end_viewing_of(id);
+        self.say(
+            host,
+            Msg::Rented {
+                name,
+                rent,
+                deposit,
+            },
+        );
+        self.after_money_change(host);
+        Ok(())
+    }
+
+    /// Ends a lease at any time: the deposit comes back minus open rents.
+    pub fn end_lease(&mut self, host: &mut dyn Host, id: &str) -> Result<(), Refusal> {
+        if self.frozen {
+            return Ok(());
+        }
+        let end = match self.state.prepare_end_lease(id) {
+            Ok(e) => e,
+            Err(r) => {
+                self.refuse(host, r.clone());
+                return Err(r);
+            }
+        };
+        if end.refund > 0 && !host.credit(end.refund) {
+            self.say(host, Msg::ChargeFailed);
+            return Err(Refusal::NothingToDo);
+        }
+        self.state.commit_end_lease(&end);
+        let name = self.name(id);
+        self.say(
+            host,
+            Msg::LeaseEnded {
+                name,
+                refund: end.refund,
+            },
+        );
+        self.after_money_change(host);
+        Ok(())
+    }
+
+    /// The property is lost (`payout` is `Some` for an owner's forced sale): a player inside is
+    /// put in front of the door, the player's cars in its parking zones are moved there too, and
+    /// those the game cannot move stay where they are, with a notice.
+    fn evict(&mut self, host: &mut dyn Host, id: &str, payout: Option<i64>) {
+        let name = self.name(id);
+        if let Some(p) = self.catalog.get(id).cloned() {
+            if let Some(interior) = &p.interior {
+                if host.player_in_interior(interior) {
+                    let _ = host.leave_interior(p.entrance);
+                }
+            }
+            if !p.zones.is_empty() {
+                let vehicles = host.tracked_vehicles();
+                let left = parking::parked_keys(&p, &vehicles)
+                    .into_iter()
+                    .filter(|key| !host.move_vehicle(*key, p.entrance))
+                    .count() as u32;
+                if left > 0 {
+                    self.say(
+                        host,
+                        Msg::CarsLeftBehind {
+                            name: name.clone(),
+                            count: left,
+                        },
+                    );
+                }
+            }
+        }
+        match payout {
+            Some(payout) => {
+                if payout > 0 && !host.credit(payout) {
+                    self.say(host, Msg::ChargeFailed);
+                }
+                self.say(host, Msg::ForcedSale { name, payout });
+            }
+            None => self.say(host, Msg::Evicted { name }),
+        }
     }
 
     fn do_work(&mut self, host: &mut dyn Host, work: Result<Work, Refusal>) -> Result<(), Refusal> {
@@ -394,16 +593,13 @@ impl Controller {
                         self.say(host, Msg::LoanPaidOff { name });
                     }
                 }
+                Settled::Missed(n) if bill.kind == BillKind::Lease => {
+                    self.say(host, Msg::LeaseMissed { name, in_a_row: n })
+                }
                 Settled::Missed(n) => self.say(host, Msg::MissedPayment { name, in_a_row: n }),
                 Settled::Unpaid => {}
-                // interim until the eviction flow: the payout is credited, the old notice shown
-                Settled::ForcedSale { payout, .. } => {
-                    if payout > 0 {
-                        let _ = host.credit(payout);
-                    }
-                    self.say(host, Msg::Foreclosed { name });
-                }
-                Settled::Evicted { .. } => self.say(host, Msg::Foreclosed { name }),
+                Settled::ForcedSale { id, payout } => self.evict(host, &id, Some(payout)),
+                Settled::Evicted { id } => self.evict(host, &id, None),
             }
             changed = true;
         }
@@ -456,6 +652,8 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::core::economy;
+    use crate::core::state::Viewing;
 
     /// A game with a wallet, a clock and a place to stand.
     pub struct FakeHost {
@@ -470,11 +668,23 @@ pub mod tests {
         pub refuse_save: bool,
         pub ctx: Context,
         pub notes: Vec<String>,
+        /// The interior the player is in.
+        pub interior: Option<String>,
+        pub vehicles: Vec<Tracked>,
+        pub refuse_enter: bool,
+        pub refuse_move: bool,
+        /// Every vehicle move the mod asked for: (key, target, done).
+        pub moves: Vec<(u32, [f32; 3], bool)>,
     }
 
     impl FakeHost {
         pub fn new() -> FakeHost {
             FakeHost {
+                interior: None,
+                vehicles: Vec::new(),
+                refuse_enter: false,
+                refuse_move: false,
+                moves: Vec::new(),
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
                 minutes: 22 * 60,
@@ -560,6 +770,37 @@ pub mod tests {
         }
         fn notify(&mut self, text: &str) {
             self.notes.push(text.to_string());
+        }
+        fn enter_interior(&mut self, interior: &str) -> bool {
+            if self.refuse_enter {
+                return false;
+            }
+            self.interior = Some(interior.to_string());
+            true
+        }
+        fn leave_interior(&mut self, door: [f32; 3]) -> bool {
+            if self.refuse_enter {
+                return false;
+            }
+            self.interior = None;
+            self.position = door;
+            true
+        }
+        fn player_in_interior(&mut self, interior: &str) -> bool {
+            self.interior.as_deref() == Some(interior)
+        }
+        fn tracked_vehicles(&mut self) -> Vec<Tracked> {
+            self.vehicles.clone()
+        }
+        fn move_vehicle(&mut self, key: u32, to: [f32; 3]) -> bool {
+            let done = !self.refuse_move && self.vehicles.iter().any(|v| v.key == key);
+            if done {
+                for v in self.vehicles.iter_mut().filter(|v| v.key == key) {
+                    v.pos = to;
+                }
+            }
+            self.moves.push((key, to, done));
+            done
         }
     }
 
@@ -753,7 +994,7 @@ pub mod tests {
             h.notes.iter().any(|n| n.contains("missed"))
                 && h.notes
                     .iter()
-                    .any(|n| n.contains("took Downtown Loft back")),
+                    .any(|n| n.contains("The bank sold Downtown Loft")),
             "{:?}",
             h.notes
         );
@@ -781,6 +1022,256 @@ pub mod tests {
         assert!(
             h.notes.iter().any(|n| n.contains("complained")),
             "noisy living brings complaints: {:?}",
+            h.notes
+        );
+    }
+
+    fn at_door(c: &Controller, h: &mut FakeHost, id: &str) {
+        let e = c.property(id).unwrap().entrance;
+        h.position = [e[0] + 1.0, e[1], e[2]];
+    }
+
+    #[test]
+    fn viewing_then_leaving_returns_to_the_door_and_costs_nothing() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        at_door(&c, &mut h, "villa_07");
+        let door = h.position;
+        let (money, saves) = (h.money, h.saves);
+        assert_eq!(c.view(&mut h, "villa_07"), Ok(()));
+        assert_eq!(h.interior.as_deref(), Some("sample_villa_room"));
+        assert_eq!(
+            c.state.viewing,
+            Some(Viewing {
+                id: "villa_07".into(),
+                door
+            })
+        );
+        h.position = [0.0; 3]; // walking around inside
+        assert!(c.leave_view(&mut h));
+        assert_eq!((h.position, h.interior.as_deref()), (door, None));
+        assert!(c.state.viewing.is_none());
+        assert_eq!((h.money, h.saves), (money, saves), "no money, no game save");
+        assert!(c.state.owned.is_empty() && c.state.leases.is_empty());
+        assert!(h.notes.iter().any(|n| n.contains("Hillside Villa")));
+    }
+
+    #[test]
+    fn viewing_needs_the_entrance_an_interior_and_a_willing_game() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        assert_eq!(
+            c.view(&mut h, "villa_07"),
+            Err(Refusal::NotAtEntrance),
+            "far away"
+        );
+        let text = catalog::SAMPLE.replace("interior sample_villa_room\n", "");
+        c.catalog = catalog::parse(&text).0;
+        at_door(&c, &mut h, "villa_07");
+        assert_eq!(c.view(&mut h, "villa_07"), Err(Refusal::NoInterior));
+        let mut c = controller(None);
+        h.refuse_enter = true;
+        assert_eq!(c.view(&mut h, "villa_07"), Err(Refusal::DoorFailed));
+        assert!(c.state.viewing.is_none() && h.interior.is_none());
+        assert!(!c.leave_view(&mut h), "nothing to leave");
+    }
+
+    #[test]
+    fn renting_charges_exactly_the_deposit_and_closes_the_viewing() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        at_door(&c, &mut h, "loft_01");
+        c.view(&mut h, "loft_01").unwrap();
+        let inside = h.position;
+        let money = h.money;
+        assert_eq!(c.rent(&mut h, "loft_01"), Ok(()));
+        let l = c.state.lease("loft_01").unwrap().clone();
+        assert_eq!(money - h.money, l.deposit);
+        assert_eq!(
+            l.deposit,
+            economy::deposit(economy::monthly_rent(350_000, c.options.running_costs))
+        );
+        assert!(c.state.viewing.is_none(), "the viewing is over");
+        assert_eq!(
+            (h.position, h.interior.as_deref()),
+            (inside, Some("sample_loft_room")),
+            "the player stays inside"
+        );
+        // a refused charge changes nothing
+        let before = c.state.clone();
+        let mut stubborn = FakeHost {
+            refuse_charge: true,
+            ..FakeHost::new()
+        };
+        assert!(c.rent(&mut stubborn, "boat_05").is_err());
+        assert_eq!(c.state, before);
+        assert!(stubborn.notes[0].contains("did not go through"));
+        // ending the lease refunds the deposit
+        let money = h.money;
+        assert_eq!(c.end_lease(&mut h, "loft_01"), Ok(()));
+        assert_eq!(h.money - money, l.deposit);
+        assert!(c.state.leases.is_empty());
+        assert_eq!(c.end_lease(&mut h, "loft_01"), Err(Refusal::NotRented));
+    }
+
+    #[test]
+    fn buying_from_inside_closes_the_viewing() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        at_door(&c, &mut h, "loft_01");
+        c.view(&mut h, "loft_01").unwrap();
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        assert!(c.state.viewing.is_none());
+        assert_eq!(h.interior.as_deref(), Some("sample_loft_room"));
+    }
+
+    fn bungalow_zone_spot(c: &Controller) -> [f32; 3] {
+        c.property("bungalow_03").unwrap().zones[0].centre
+    }
+
+    #[test]
+    fn a_renter_is_warned_three_times_and_evicted_in_the_fourth_month() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.tick(&mut h);
+        c.rent(&mut h, "bungalow_03").unwrap();
+        h.vehicles = vec![
+            Tracked {
+                key: 11,
+                pos: bungalow_zone_spot(&c),
+            },
+            Tracked {
+                key: 12,
+                pos: [9000.0, 9000.0, 0.0],
+            },
+        ];
+        h.interior = Some("sample_bungalow_room".into());
+        h.refuse_charge = true;
+        for m in 6..=8 {
+            h.date = GameDate::new(2026, m, 10).unwrap();
+            c.tick(&mut h);
+        }
+        assert!(
+            c.state.lease("bungalow_03").is_some(),
+            "three months tolerated"
+        );
+        assert_eq!(
+            h.notes
+                .iter()
+                .filter(|n| n.contains("Rent for Ocean View Bungalow missed"))
+                .count(),
+            3,
+            "{:?}",
+            h.notes
+        );
+        let money = h.money;
+        h.date = GameDate::new(2026, 9, 10).unwrap();
+        c.tick(&mut h);
+        assert!(c.state.leases.is_empty());
+        assert_eq!(h.money, money, "the deposit is kept");
+        let entrance = c.property("bungalow_03").unwrap().entrance;
+        assert_eq!((h.interior.as_deref(), h.position), (None, entrance));
+        assert_eq!(h.moves, vec![(11, entrance, true)], "only the parked car");
+        assert!(
+            h.notes.iter().any(|n| n.contains("evicted")),
+            "{:?}",
+            h.notes
+        );
+        assert!(!h.notes.iter().any(|n| n.contains("left behind")));
+    }
+
+    #[test]
+    fn a_car_that_cannot_be_moved_is_reported_where_it_stands() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.tick(&mut h);
+        c.rent(&mut h, "bungalow_03").unwrap();
+        let spot = bungalow_zone_spot(&c);
+        h.vehicles = vec![Tracked { key: 5, pos: spot }];
+        h.refuse_charge = true;
+        h.refuse_move = true;
+        h.date = GameDate::new(2026, 9, 10).unwrap();
+        c.tick(&mut h);
+        assert!(c.state.leases.is_empty());
+        assert_eq!(h.vehicles[0].pos, spot, "the car stays where it was");
+        assert!(
+            h.notes
+                .iter()
+                .any(|n| n.contains("1 car") && n.contains("Ocean View Bungalow")),
+            "{:?}",
+            h.notes
+        );
+    }
+
+    #[test]
+    fn an_owner_is_paid_out_by_the_forced_sale() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.tick(&mut h);
+        c.buy(
+            &mut h,
+            "loft_01",
+            Payment::Financed {
+                down: 70_000,
+                months: 120,
+            },
+        )
+        .unwrap();
+        // the player can pay nothing; credits still arrive
+        h.refuse_charge = true;
+        for m in 6..=8 {
+            h.date = GameDate::new(2026, m, 10).unwrap();
+            c.tick(&mut h);
+        }
+        let expected = {
+            let s = c.state.prepare_sell(&c.catalog, "loft_01").unwrap();
+            (s.value, s.payoff)
+        };
+        let money = h.money;
+        h.date = GameDate::new(2026, 9, 10).unwrap();
+        c.tick(&mut h);
+        assert!(c.state.owned.is_empty());
+        let paid = h.money - money;
+        assert!(paid > 0, "the owner is paid out");
+        // the market and the condition move once more in the last month: close, not exact
+        let rough = economy::eviction_payout(expected.0, expected.1);
+        assert!(
+            (paid - rough).abs() < rough / 10 + 1_000,
+            "{paid} vs {rough}"
+        );
+        assert!(h.notes.iter().any(|n| n.contains("sold")), "{:?}", h.notes);
+    }
+
+    #[test]
+    fn a_crash_while_viewing_is_undone_after_load() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.state.viewing = Some(Viewing {
+            id: "villa_07".into(),
+            door: [1.0, 2.0, 3.0],
+        });
+        h.interior = Some("sample_villa_room".into());
+        assert!(c.restore_after_load(&mut h));
+        assert_eq!((h.position, h.interior.as_deref()), ([1.0, 2.0, 3.0], None));
+        assert!(c.state.viewing.is_none());
+        assert!(!c.restore_after_load(&mut h), "nothing left to undo");
+        c.state.viewing = Some(Viewing {
+            id: "gone_from_the_catalog".into(),
+            door: [4.0, 5.0, 6.0],
+        });
+        assert!(c.restore_after_load(&mut h));
+        assert_eq!(h.position, [4.0, 5.0, 6.0]);
+        assert!(c.state.viewing.is_none());
+    }
+
+    #[test]
+    fn a_thirty_month_jump_evicts_once() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.tick(&mut h);
+        c.rent(&mut h, "bungalow_03").unwrap();
+        h.refuse_charge = true;
+        h.date = GameDate::new(2028, 11, 10).unwrap();
+        c.tick(&mut h);
+        assert!(c.state.leases.is_empty());
+        assert_eq!(
+            h.notes
+                .iter()
+                .filter(|n| n.contains("You were evicted"))
+                .count(),
+            1,
+            "{:?}",
             h.notes
         );
     }
