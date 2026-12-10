@@ -49,6 +49,11 @@ fn finite(v: f32) -> bool {
 }
 
 impl Fleet {
+    /// The vehicles of the last read (empty until the object is found and read).
+    pub fn vehicles(&self) -> &[Tracked] {
+        &self.last
+    }
+
     /// Whether the layout asks for this at all.
     pub fn wanted(t: Option<&TrkLayout>) -> bool {
         qry(t, "QRY_FLEET").is_some_and(|v| v != 0)

@@ -1,0 +1,338 @@
+//! The game connection of the real-estate logic: a real [`host::GameHost`] for the controller,
+//! the driver that runs it in the game's frame, the menu in the overlay window, and the files.
+//!
+//! All of it is switched by `[estates] estates_enabled` in the private settings file (default
+//! off: the DLL then behaves exactly as the probe it was). The files live next to the DLL:
+//! `estates-properties.txt` (the catalog), `estates.ini` (the player's options) and
+//! `estates-state.txt` (the mod's own save file, written atomically by `core::persist`). Without
+//! a catalog the feature stays idle.
+
+pub mod driver;
+pub mod host;
+pub mod mover;
+pub mod pool;
+pub mod settings;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, TryLockError};
+use std::time::Instant;
+
+use crate::core::controller::Controller;
+use crate::core::{catalog, options};
+use crate::gate::{Gate, GateMem, Resolver};
+use crate::menu_view::Assets;
+use crate::overlay_menu::{Display, KeyReader, OverlayMenu};
+use driver::{Driver, Frame, Guard, MenuParts};
+use host::GameHost;
+
+pub const CATALOG_FILE: &str = "estates-properties.txt";
+pub const OPTIONS_FILE: &str = "estates.ini";
+pub const STATE_FILE: &str = "estates-state.txt";
+pub const ASSETS_DIR: &str = "estates-assets";
+
+/// Where the input lock finds the game's actions: `[funcs] ACT_FIND` and the `ACT_*` layout.
+pub const GATE_FUNC: &str = "ACT_FIND";
+
+/// What the frame hook drives.
+struct Active {
+    inner: Inner,
+    guard: Guard,
+}
+
+struct Inner {
+    host: GameHost,
+    driver: Driver,
+    gate: Gate,
+    gate_mem: Box<dyn GateMem + Send>,
+    resolver: Box<dyn Resolver + Send>,
+    display: Box<dyn Display + Send>,
+    settings: settings::Settings,
+    start: Instant,
+    out: Vec<String>,
+}
+
+impl Inner {
+    fn frame(&mut self) {
+        let now = self.start.elapsed().as_millis() as u64;
+        let keys = self.settings.keys;
+        self.host.begin(now);
+        let ready = self.host.ready();
+        let paused = self.host.paused();
+        let down = |vk: i32| crate::win::key_down(vk);
+        let frame = Frame {
+            now,
+            ready,
+            paused,
+            keys: [
+                down(keys.toggle),
+                down(keys.up),
+                down(keys.down),
+                down(keys.select),
+                down(keys.back),
+            ],
+        };
+        let parts = MenuParts {
+            gate: &mut self.gate,
+            mem: self.gate_mem.as_mut(),
+            res: self.resolver.as_ref(),
+            display: self.display.as_ref(),
+        };
+        self.driver
+            .step(frame, &mut self.host, parts, &mut self.out);
+        self.host.drive();
+    }
+
+    /// After an error: the menu is hidden and the input given back.
+    fn release(&mut self) {
+        let parts = MenuParts {
+            gate: &mut self.gate,
+            mem: self.gate_mem.as_mut(),
+            res: self.resolver.as_ref(),
+            display: self.display.as_ref(),
+        };
+        self.driver.release(&mut self.host, parts, &mut self.out);
+    }
+}
+
+static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+fn log(lines: Vec<String>) {
+    if lines.is_empty() {
+        return;
+    }
+    if let Ok(mut l) = LOG.lock() {
+        l.extend(lines);
+    }
+}
+
+/// Lines written since the last call (the logger thread writes them out).
+pub fn take_log() -> Vec<String> {
+    LOG.lock()
+        .map(|mut l| std::mem::take(&mut *l))
+        .unwrap_or_default()
+}
+
+/// Whether the estates menu is open (the probe keys rest meanwhile: they share the NumPad).
+pub fn menu_open() -> bool {
+    MENU_OPEN.load(Relaxed)
+}
+
+/// The controller from the files in `folder`; `None` (with the reason in `out`) without a catalog.
+pub fn load_controller(folder: &Path, out: &mut Vec<String>) -> Option<Controller> {
+    let Ok(text) = std::fs::read_to_string(folder.join(CATALOG_FILE)) else {
+        out.push(format!(
+            "ESTATES no {CATALOG_FILE} next to the DLL: the estates feature stays idle"
+        ));
+        return None;
+    };
+    let (catalog, notes) = catalog::parse(&text);
+    for n in notes.iter().take(20) {
+        out.push(format!("ESTATES catalog: {n}"));
+    }
+    out.push(format!(
+        "ESTATES catalog: {} properties, {} offered",
+        catalog.properties.len(),
+        catalog.offered_count()
+    ));
+    let options = match std::fs::read_to_string(folder.join(OPTIONS_FILE)) {
+        Ok(text) => {
+            let (o, notes) = options::parse(&text);
+            for n in notes.iter().take(20) {
+                out.push(format!("ESTATES options: {n}"));
+            }
+            o
+        }
+        Err(_) => {
+            out.push(format!(
+                "ESTATES no {OPTIONS_FILE}: the default options are used"
+            ));
+            options::Options::default()
+        }
+    };
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64);
+    let c = Controller::start(
+        catalog,
+        options,
+        Some(folder.join(STATE_FILE)),
+        seed,
+        Vec::new(),
+    );
+    if c.is_frozen() {
+        out.push(format!(
+            "ESTATES {STATE_FILE} belongs to a newer mod: nothing is saved over it"
+        ));
+    }
+    Some(c)
+}
+
+/// The pieces `start` needs besides the host.
+pub struct Setup {
+    pub settings: settings::Settings,
+    pub gate: Gate,
+    pub gate_mem: Box<dyn GateMem + Send>,
+    pub resolver: Box<dyn Resolver + Send>,
+    pub display: Box<dyn Display + Send>,
+    pub assets: Assets,
+}
+
+/// Turns the feature on; the frame hook drives it from now on.
+pub fn start(host: GameHost, controller: Controller, setup: Setup) {
+    let mut lines = host.report();
+    lines.push(format!(
+        "ESTATES on: {} opens the menu",
+        settings::key_name(setup.settings.keys.toggle)
+    ));
+    log(lines);
+    let menu = OverlayMenu::new(setup.assets).with_hint(settings::hint(&setup.settings.keys));
+    let driver = Driver::new(controller, menu, KeyReader::new(setup.settings.keys));
+    if let Ok(mut a) = ACTIVE.lock() {
+        *a = Some(Active {
+            inner: Inner {
+                host,
+                driver,
+                gate: setup.gate,
+                gate_mem: setup.gate_mem,
+                resolver: setup.resolver,
+                display: setup.display,
+                settings: setup.settings,
+                start: Instant::now(),
+                out: Vec::new(),
+            },
+            guard: Guard::default(),
+        });
+    }
+}
+
+/// Called once per frame by the hook. Never blocks and never lets a panic out.
+pub fn on_frame() {
+    if STOPPED.load(Relaxed) {
+        return;
+    }
+    let mut guard = match ACTIVE.try_lock() {
+        Ok(g) => g,
+        Err(TryLockError::WouldBlock) => return,
+        Err(TryLockError::Poisoned(_)) => {
+            STOPPED.store(true, Relaxed);
+            MENU_OPEN.store(false, Relaxed);
+            log(vec![
+                "ESTATES stopped: its state was left broken by an error".into(),
+            ]);
+            return;
+        }
+    };
+    let Some(a) = guard.as_mut() else {
+        return;
+    };
+    let mut out = Vec::new();
+    let ran = a
+        .guard
+        .run(&mut a.inner, Inner::frame, Inner::release, &mut out);
+    if !ran {
+        STOPPED.store(true, Relaxed);
+    }
+    MENU_OPEN.store(ran && a.inner.driver.menu_open(), Relaxed);
+    let mut lines = std::mem::take(&mut a.inner.out);
+    lines.extend(out);
+    // the host's own lines; a host left broken by an error is not asked again
+    if ran {
+        lines.extend(a.inner.host.take_log());
+    }
+    log(lines);
+}
+
+/// A memory the gate cannot find anything in: the input stays unlocked, the hint says so.
+pub struct NoGateMem;
+
+impl GateMem for NoGateMem {
+    fn bytes(&self, _: usize, _: usize) -> Option<Vec<u8>> {
+        None
+    }
+    fn write(&mut self, _: usize, _: &[u8]) -> bool {
+        false
+    }
+}
+
+/// A resolver that finds no action.
+pub struct NoResolver;
+
+impl Resolver for NoResolver {
+    fn find(&self, _: usize, _: u8, _: u16, _: u8) -> usize {
+        0
+    }
+}
+
+/// A gate that never locks (its layout points nowhere).
+pub fn no_gate() -> Gate {
+    Gate::new(crate::gate::Layout {
+        pad: 0,
+        actions_off: 0,
+        scheme_off: 0,
+        binding_off: 0,
+        flags_off: 0,
+        flag_bit: 2,
+        count: 0,
+    })
+}
+
+/// A display for a run without the overlay window: nothing is shown.
+pub struct NoDisplay;
+
+impl Display for NoDisplay {
+    fn show(&self, _: crate::overlay_window::Frame) {}
+    fn hide(&self) {}
+    fn client_size(&self) -> (i32, i32) {
+        (0, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_catalog_the_feature_is_idle_and_options_default() {
+        let dir = std::env::temp_dir().join(format!("estates-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut out = Vec::new();
+        assert!(load_controller(&dir, &mut out).is_none());
+        assert!(out[0].contains(CATALOG_FILE));
+        std::fs::write(dir.join(CATALOG_FILE), catalog::SAMPLE).unwrap();
+        let mut out = Vec::new();
+        let c = load_controller(&dir, &mut out).unwrap();
+        assert!(out.iter().any(|l| l.contains("default options")));
+        assert!(out.iter().any(|l| l.contains("6 properties")), "{out:?}");
+        assert_eq!(c.options, options::Options::default());
+        // the options file is read, and the state is written next to the DLL atomically
+        std::fs::write(dir.join(OPTIONS_FILE), "price_percent = 150\nbogus = 1\n").unwrap();
+        let mut out = Vec::new();
+        let mut c = load_controller(&dir, &mut out).unwrap();
+        assert_eq!(c.options.price_percent, 150);
+        assert!(out.iter().any(|l| l.contains("options:")));
+        let mut h = crate::core::controller::tests::FakeHost::new();
+        c.buy(&mut h, "loft_01", crate::core::state::Payment::Cash)
+            .unwrap();
+        let saved = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap();
+        assert!(saved.contains("loft_01"));
+        assert!(
+            !dir.join("estates-state.txt.tmp").exists(),
+            "no half-written file left"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_null_gate_never_locks() {
+        let mut g = no_gate();
+        let mut out = Vec::new();
+        let s = g.step(&mut NoGateMem, &NoResolver, true, &mut out);
+        assert_eq!(s, crate::gate::Status::Unavailable);
+        assert!(!g.locked());
+    }
+}

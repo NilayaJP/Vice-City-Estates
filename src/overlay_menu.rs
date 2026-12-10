@@ -82,6 +82,8 @@ pub struct OverlayMenu {
     last_size: (i32, i32),
     assets: Assets,
     complained: bool,
+    /// The hint line shown while the input is locked (the default names the NumPad keys).
+    hint: String,
 }
 
 impl OverlayMenu {
@@ -94,11 +96,26 @@ impl OverlayMenu {
             last_size: (0, 0),
             assets,
             complained: false,
+            hint: HINT.to_string(),
         }
+    }
+
+    /// The hint line for other keys than the default ones.
+    pub fn with_hint(mut self, hint: String) -> OverlayMenu {
+        self.hint = hint;
+        self
     }
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Closes the menu from outside (the game is loading); the next step hides it and unlocks.
+    pub fn close(&mut self) {
+        if self.open {
+            self.open = false;
+            self.dirty = true;
+        }
     }
 
     /// One step per frame on the game thread. Draws nothing unless something changed.
@@ -167,7 +184,7 @@ impl OverlayMenu {
             screen: &screen,
             hero,
             hint: if status == Status::Locked {
-                HINT
+                &self.hint
             } else {
                 HINT_UNLOCKED
             },

@@ -436,7 +436,7 @@ impl Plan {
     }
 }
 
-fn call_clear_focus(game: &mut dyn Game) {
+pub(crate) fn call_clear_focus(game: &mut dyn Game) {
     game.call(FOCUS_CLEAR, &Args::new(), 0);
 }
 
@@ -451,13 +451,13 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-fn player(game: &mut dyn Game) -> Option<Handle> {
+pub(crate) fn player(game: &mut dyn Game) -> Option<Handle> {
     game.call(PLAYER_PED, &Args::new(), 2)
         .map(|r| r.handle())
         .filter(|h| *h != Handle::default())
 }
 
-fn coords(game: &mut dyn Game, h: Handle) -> Option<[f32; 3]> {
+pub(crate) fn coords(game: &mut dyn Game, h: Handle) -> Option<[f32; 3]> {
     let mut args = Args::new();
     args.handle(h).bool(false);
     game.call(ENTITY_COORDS, &args, 2).map(|r| r.vec3())
@@ -480,7 +480,7 @@ fn seated_vehicle(game: &mut dyn Game, ped: Handle) -> Option<Handle> {
 }
 
 /// What a teleport moves: the vehicle when seated in one, else the player.
-fn mover(game: &mut dyn Game) -> Option<(Handle, bool)> {
+pub(crate) fn mover(game: &mut dyn Game) -> Option<(Handle, bool)> {
     let ped = player(game)?;
     Some(match seated_vehicle(game, ped) {
         Some(v) => (v, true),
@@ -488,7 +488,7 @@ fn mover(game: &mut dyn Game) -> Option<(Handle, bool)> {
     })
 }
 
-fn probe_ground(game: &mut dyn Game, target: [f32; 3]) -> Option<f32> {
+pub(crate) fn probe_ground(game: &mut dyn Game, target: [f32; 3]) -> Option<f32> {
     let mut z = 0f32;
     let mut normal = [0f32; 4];
     let mut args = Args::new();

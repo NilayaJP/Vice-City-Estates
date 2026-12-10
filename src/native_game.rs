@@ -223,6 +223,10 @@ pub fn on_frame() {
             active.last_down[i] = Some(now);
         }
     }
+    if crate::estates::menu_open() {
+        // the estates menu uses NumPad keys too: the probe keys rest while it is open
+        press = None;
+    }
     let (action, money, action4) = match press {
         Some(Press::Run2(a)) if active.run2 => (Some(a), None, None),
         Some(Press::Money(m)) => (None, Some(m), None),

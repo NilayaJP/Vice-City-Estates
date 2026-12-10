@@ -13,6 +13,7 @@
 mod canvas;
 mod config;
 mod core;
+mod estates;
 #[allow(dead_code)] // not wired to the game yet: tested offline first
 mod fleet;
 mod gate;
@@ -181,7 +182,15 @@ fn run() {
     ));
 
     let handlers = find_commands(&mut log, &image, &cfg.natives);
-    let (funcs, globals) = if cfg.run3 || cfg.run4 {
+    let (estates_settings, estates_notes) = estates::settings::parse(&cfg.estates);
+    for n in estates_notes {
+        log.line(&format!("config: {n}"));
+    }
+    let estates_on = estates_settings.enabled;
+    if !estates_on && !cfg.estates.is_empty() {
+        log.line("[estates] estates_enabled is off: the estates feature does nothing");
+    }
+    let (funcs, globals) = if cfg.run3 || cfg.run4 || estates_on {
         resolve(&mut log, &image, &cfg)
     } else {
         Default::default()
@@ -225,6 +234,17 @@ fn run() {
         return;
     }
     probe::init(frequency, handler);
+    if estates_on {
+        start_estates(
+            &mut log,
+            &cfg,
+            estates_settings,
+            &handlers,
+            (&funcs, &globals),
+            image.base,
+            &folder,
+        );
+    }
     if cfg.run2 || purse.is_some() || run4.is_some() || run5.is_some() {
         if cfg.run2 {
             log.line(&format!(
@@ -453,6 +473,130 @@ fn build_purse(
     }
 }
 
+/// The estates feature: its host from the game adapters, the input lock, the overlay window.
+/// Every piece that is missing is logged and turns only its own part off.
+fn start_estates(
+    log: &mut Log,
+    cfg: &config::Config,
+    settings: estates::settings::Settings,
+    handlers: &std::collections::HashMap<String, usize>,
+    (funcs, globals): (&Named, &Named),
+    base: usize,
+    folder: &std::path::Path,
+) {
+    let mut out = Vec::new();
+    let controller = estates::load_controller(folder, &mut out);
+    for l in out {
+        log.line(&l);
+    }
+    let Some(controller) = controller else {
+        return;
+    };
+    let purse = build_purse(log, cfg, funcs, globals, base)
+        .map(|p| Box::new(p) as Box<dyn money::Purse + Send>);
+    let notices = native_game::RealEngine {
+        handle_to_entity: funcs.get("SCRIPT_HANDLE_TO_ENTITY").copied(),
+        show_text: funcs.get("UI_SHOW_TEXT").copied(),
+        show_text_timed: funcs.get("UI_SHOW_TEXT_TIMED").copied(),
+        queue_cell: globals.get("UI_QUEUE").copied(),
+    };
+    let pool = match estates::pool::PoolLayout::from_map(&cfg.layout, base) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            log.line(&format!("ESTATES interior pool: {e}"));
+            None
+        }
+    };
+    let fleet = match (
+        scripts::Layout::from_map(&cfg.layout, base),
+        tracking::TrkLayout::from_map(&cfg.layout, base),
+    ) {
+        (Ok(sl), Ok(t)) if fleet::Fleet::wanted(Some(&t)) => Some((sl, t)),
+        (Err(e), _) | (_, Err(e)) => {
+            log.line(&format!("ESTATES parked vehicles: {e}"));
+            None
+        }
+        _ => {
+            log.line("ESTATES parked vehicles: [layout] QRY_FLEET is 0 or missing");
+            None
+        }
+    };
+    let pause_cells = ["EST_PAUSE_A", "EST_PAUSE_B"]
+        .iter()
+        .filter_map(|n| cfg.layout.get(*n).map(|rva| base + rva))
+        .collect::<Vec<_>>();
+    if pause_cells.is_empty() {
+        log.line("ESTATES pause: no [layout] EST_PAUSE_A/B, the rules also run while paused");
+    }
+    let interiors = controller
+        .catalog
+        .properties
+        .iter()
+        .filter_map(|p| p.interior.clone().map(|i| (p.id.clone(), i)))
+        .collect();
+    let host = estates::host::GameHost::new(estates::host::Parts {
+        game: Box::new(native_game::NativeGame::new(handlers.clone())),
+        mem: Box::new(scripts::RealMem),
+        purse,
+        notices: Some(Box::new(notices)),
+        pool,
+        fleet,
+        wallet_limit: settings.wallet_limit,
+        interiors,
+        pause_cells,
+    });
+    let (gate, gate_mem, resolver): (
+        gate::Gate,
+        Box<dyn gate::GateMem + Send>,
+        Box<dyn gate::Resolver + Send>,
+    ) = match (
+        gate::Layout::from_map(&cfg.layout, base),
+        funcs.get(estates::GATE_FUNC),
+    ) {
+        (Ok(l), Some(f)) => (
+            gate::Gate::new(l),
+            Box::new(gate::RealMem),
+            Box::new(gate::TitleResolver(*f)),
+        ),
+        (l, f) => {
+            log.line(&format!(
+                "ESTATES input lock unavailable ({}{}): the menu keys also reach the game",
+                l.err().unwrap_or_default(),
+                if f.is_none() {
+                    format!(" [funcs] {} missing", estates::GATE_FUNC)
+                } else {
+                    String::new()
+                }
+            ));
+            (
+                estates::no_gate(),
+                Box::new(estates::NoGateMem),
+                Box::new(estates::NoResolver),
+            )
+        }
+    };
+    let display: Box<dyn overlay_menu::Display + Send> =
+        match overlay_window::OverlayWindow::start(Box::new(overlay_window::RealDesktop)) {
+            Some(w) => Box::new(w),
+            None => {
+                log.line("ESTATES the overlay window could not be made: the menu is not shown");
+                Box::new(estates::NoDisplay)
+            }
+        };
+    estates::start(
+        host,
+        controller,
+        estates::Setup {
+            settings,
+            gate,
+            gate_mem,
+            resolver,
+            display,
+            assets: menu_view::Assets::new(folder.join(estates::ASSETS_DIR)),
+        },
+    );
+}
+
 /// Builds the id table from the game's exception table and looks up the configured commands.
 fn find_commands(
     log: &mut Log,
@@ -497,6 +641,9 @@ fn report(log: &mut Log, frequency: i64) {
     loop {
         std::thread::sleep(Duration::from_millis(50));
         for line in native_game::take_log() {
+            log.line(&line);
+        }
+        for line in estates::take_log() {
             log.line(&line);
         }
         for (i, (vk, name)) in KEYS.iter().enumerate() {

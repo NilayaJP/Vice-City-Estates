@@ -83,7 +83,7 @@ struct Check {
 }
 
 /// A bank stack counts as such from this many dollars (the real ones hold 1,500,000).
-const BANK_MIN: i64 = 1_000_000;
+pub(crate) const BANK_MIN: i64 = 1_000_000;
 const BANK_FULL: i64 = 1_500_000;
 
 #[derive(Default)]

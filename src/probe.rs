@@ -100,6 +100,7 @@ pub unsafe extern "system" fn frame_hook(a: usize, b: usize, c: usize, d: usize)
     on_tick(crate::win::qpc(), crate::win::thread_id());
     // A panic must not unwind into the game.
     let _ = std::panic::catch_unwind(crate::native_game::on_frame);
+    let _ = std::panic::catch_unwind(crate::estates::on_frame);
     let original = ORIGINAL.load(Relaxed);
     if original != 0 {
         let f: unsafe extern "system" fn(usize, usize, usize, usize) =

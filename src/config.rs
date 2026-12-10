@@ -37,6 +37,9 @@
 //!
 //! [run4]
 //! enabled = on                   # NumPad 5-9 and 0: teleport, notices, vehicle (see run4.rs)
+//!
+//! [estates]
+//! estates_enabled = on           # the real-estate mod in the game (see estates/settings.rs)
 //! ```
 
 use std::collections::HashMap;
@@ -82,6 +85,8 @@ pub struct Config {
     pub layout: HashMap<String, usize>,
     /// `[ids]`: item and reason hashes by name.
     pub ids: HashMap<String, u32>,
+    /// `[estates]`: the real-estate mod's own switches (key, value), read by `estates::settings`.
+    pub estates: Vec<(String, String)>,
     /// Lines that were not understood, for the log.
     pub notes: Vec<String>,
 }
@@ -128,6 +133,10 @@ pub fn parse(text: &str) -> Config {
                     .notes
                     .push(format!("line {}: {key} is not a hex id", n + 1)),
             }
+            continue;
+        }
+        if section == "estates" {
+            cfg.estates.push((key, value.to_string()));
             continue;
         }
         if section == "run2" || section == "run3" || section == "run4" || section == "run5" {
@@ -263,6 +272,19 @@ mod tests {
             parse("[frame]\nanchor = BA 01\nwindow = 3\nbogus = 1\nnot a pair\n[other]\nx = 1\n");
         assert!(!c.frame.unwrap().patch);
         assert_eq!(c.notes.len(), 4, "{:?}", c.notes);
+    }
+
+    #[test]
+    fn the_estates_section_is_kept_as_lowercase_keys_and_raw_values() {
+        let c = parse("[Estates]\nESTATES_ENABLED = On  # note\nmenu_key = F6\n");
+        assert_eq!(
+            c.estates,
+            vec![
+                ("estates_enabled".to_string(), "On".to_string()),
+                ("menu_key".to_string(), "F6".to_string())
+            ]
+        );
+        assert!(c.notes.is_empty());
     }
 
     #[test]
