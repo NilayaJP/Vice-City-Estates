@@ -985,15 +985,15 @@ mod tests {
         w32(&mut m, 0x4030, 0x100);
         w32(&mut m, 0x4044, 2);
         w64(&mut m, 0x4048, 0x7000);
-        // import 0: the main program itself, import 1: program 0E8E47D1 at 0x8000, statics +0x40
+        // import 0: the main program itself, import 1: program 0C0FFEE1 at 0x8000, statics +0x40
         w64(&mut m, 0x7000, 0x4000);
         w32(&mut m, 0x7008, 0xAAAA_0001);
         w64(&mut m, 0x7018, 0x8000);
-        w32(&mut m, 0x7020, 0x0E8E_47D1);
+        w32(&mut m, 0x7020, 0x0C0F_FEE1);
         w32(&mut m, 0x7024, 0x40);
         // records of 0x8000: base +0x38 -> 0x9000, stride 0x88; class 2 at 0x9110, key +0x10
         w64(&mut m, 0x8038, 0x9000);
-        w64(&mut m, 0x9110 + 0x10, 0x7181_1ED2_71AA_55BA);
+        w64(&mut m, 0x9110 + 0x10, 0x1122_3344_5566_7788);
         // an object at 0xA000 of that class: header, wrapper at +8 with array, manager at +0x38
         w64(&mut m, 0xA000, 0x9110);
         w64(&mut m, 0xA008, 0xB000); // wrapper: array +8, count +16
@@ -1051,7 +1051,7 @@ mod tests {
         }
         std::fs::write(
             &path,
-            "scripts\nprograms\nclass 0E8E47D1 2\nfindself 0E8E47D1 2\nchain A000 8 8\nfinds ab\n",
+            "scripts\nprograms\nclass 0C0FFEE1 2\nfindself 0C0FFEE1 2\nchain A000 8 8\nfinds ab\n",
         )
         .unwrap();
         for _ in 0..40 {
@@ -1067,11 +1067,11 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("Q2 program 0E8E47D1 object 0x8000 statics 0x5040"),
+            text.contains("Q2 program 0C0FFEE1 object 0x8000 statics 0x5040"),
             "{text}"
         );
         assert!(
-            text.contains("Q3 class E8E47D1 #2 at 0x9110, key 0x71811ed271aa55ba"),
+            text.contains("Q3 class C0FFEE1 #2 at 0x9110, key 0x1122334455667788"),
             "{text}"
         );
         assert!(text.contains("Q4 hit at 0xa000"), "{text}");

@@ -954,9 +954,9 @@ mod tests {
             ("ARR_ELEM_SIZE", 16),
             ("ARR_DATA", 40),
             ("OWNER_HANDLE", 8),
-            ("TRK_FN_A", 867_724),
-            ("TRK_FN_B", 867_772),
-            ("TRK_FN_C", 867_899),
+            ("TRK_FN_A", 500_000),
+            ("TRK_FN_B", 500_048),
+            ("TRK_FN_C", 500_175),
         ] {
             m.insert(n.to_owned(), v);
         }
@@ -994,7 +994,7 @@ mod tests {
         b[3 * 40 + 32..3 * 40 + 36].copy_from_slice(&(0x8000_0002u32 | (2 << 4)).to_le_bytes());
         m.put(0xB000, &b);
         // delegates: self at +8, function handle at +16
-        for (at, func) in [(0xA000usize, 867_724u64), (0xA100, 867_772)] {
+        for (at, func) in [(0xA000usize, 500_000u64), (0xA100, 500_048)] {
             let mut d = vec![0u8; 0x40];
             d[8..16].copy_from_slice(&0xC000u64.to_le_bytes());
             d[16..24].copy_from_slice(&((7u64 << 32) | func).to_le_bytes());
@@ -1039,7 +1039,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("getter object 0xa000 self 0xc000 func 0xd3d8c program 7"),
+            text.contains("getter object 0xa000 self 0xc000 func 0x7a120 program 7"),
             "{text}"
         );
         assert!(text.contains("setter object 0xa100 self 0xc000"), "{text}");
@@ -1095,9 +1095,9 @@ mod tests {
             region[at + 8..at + 16].copy_from_slice(&me.to_le_bytes());
             region[at + 16..at + 24].copy_from_slice(&func.to_le_bytes());
         };
-        put(0x000, 0xC000, (0x0E8E_47D1 << 32) | 867_724);
-        put(0x080, 0xC000, (7 << 32) | 0x6000_0000 | 867_772);
-        put(0x100, 0xD000, (7 << 32) | 867_724);
+        put(0x000, 0xC000, (0x0C0F_FEE1 << 32) | 500_000);
+        put(0x080, 0xC000, (7 << 32) | 0x6000_0000 | 500_048);
+        put(0x100, 0xD000, (7 << 32) | 500_000);
         put(0x180, 0xE000, 0x1234_5678_9ABC_DEF0);
         m.put(0x20000, &region);
         let found = find_data_objects(&m, &layout(), &[(0x20000, 0x400)]);

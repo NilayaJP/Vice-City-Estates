@@ -6,8 +6,8 @@
 //! ```text
 //! [game]
 //! base      = 140000000          # where the game image is mapped
-//! timestamp = 6AF783D4           # its PE timestamp and size: the mod does nothing on another build
-//! size      = 0B06D000
+//! timestamp = 12AB34CD           # its PE timestamp and size: the mod does nothing on another build
+//! size      = 0123A000
 //!
 //! [frame]
 //! anchor = BA 78 56 34 12        # a unique instruction near the function's registration
@@ -289,11 +289,11 @@ mod tests {
 
     #[test]
     fn reads_the_game_section() {
-        let c = parse("[game]\nbase = 140000000\ntimestamp = 0x6AF783D4\nsize = 0B06D000\n");
+        let c = parse("[game]\nbase = 140000000\ntimestamp = 0x12AB34CD\nsize = 0123A000\n");
         let g = c.game.unwrap();
         assert_eq!(
             (g.base, g.timestamp, g.size),
-            (0x1_4000_0000, Some(0x6AF7_83D4), Some(0x0B06_D000))
+            (0x1_4000_0000, Some(0x12AB_34CD), Some(0x0123_A000))
         );
         assert!(c.notes.is_empty(), "{:?}", c.notes);
     }

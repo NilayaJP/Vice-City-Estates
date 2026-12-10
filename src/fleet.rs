@@ -218,7 +218,7 @@ mod tests {
         let mut m = HashMap::new();
         for (k, v) in [
             ("QRY_FLEET", 1usize),
-            ("QRY_FLEET_HASH", 0xE8E47D1),
+            ("QRY_FLEET_HASH", 0xC0FFEE1),
             ("QRY_FLEET_CLASS", 2),
             ("QRY_FLEET_LIST", 2),
             ("QRY_FLEET_POS", 0),

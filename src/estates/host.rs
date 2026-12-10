@@ -823,7 +823,7 @@ mod tests {
         g.pos = [0.0, 0.0, 0.0];
         let purse = FakePurse::default();
         purse.0.lock().unwrap().wallet = 5_000;
-        purse.0.lock().unwrap().bank = 1_500_000;
+        purse.0.lock().unwrap().bank = 2_500_000;
         let notes = FakeNotices::default();
         let (pl, nl) = (purse.0.clone(), notes.0.clone());
         let mem = world(

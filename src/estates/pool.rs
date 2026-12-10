@@ -302,16 +302,16 @@ pub(crate) mod tests {
     pub fn layout_map() -> HashMap<String, usize> {
         [
             ("QRY_INT_HDR", 0x100usize),
-            ("QRY_INT_RECORDS", 0),
-            ("QRY_INT_STRIDE", 8),
-            ("QRY_INT_CAP", 0xC),
-            ("QRY_INT_COUNT", 0x10),
+            ("QRY_INT_RECORDS", 0x20),
+            ("QRY_INT_STRIDE", 0x28),
+            ("QRY_INT_CAP", 0x2C),
+            ("QRY_INT_COUNT", 0x30),
             ("QRY_INT_FLAGS", 0x18),
             ("QRY_INT_NAME", 0x50),
             ("QRY_INT_POS", 0x04),
             ("QRY_INT_BOUNDS", 0x14),
             ("QRY_INT_STATE", 0x3A),
-            ("QRY_INT_USED", 0xFF_FFFF),
+            ("QRY_INT_USED", 0xFFFF),
             ("QRY_INT_READY", 2),
         ]
         .into_iter()
@@ -329,9 +329,9 @@ pub(crate) mod tests {
     pub fn world(cap: u32, recs: &[FakeRec]) -> FakeMem {
         let mut m = FakeMem::default();
         m.put(BASE + 0x100, &(HDR as u64).to_le_bytes());
-        m.put(HDR, &(RECS as u64).to_le_bytes());
-        m.put(HDR + 8, &(STRIDE as u32).to_le_bytes());
-        m.put(HDR + 0xC, &cap.to_le_bytes());
+        m.put(HDR + 0x20, &(RECS as u64).to_le_bytes());
+        m.put(HDR + 0x28, &(STRIDE as u32).to_le_bytes());
+        m.put(HDR + 0x2C, &cap.to_le_bytes());
         m.put(HDR + 0x18, &(FLAGS as u64).to_le_bytes());
         for i in 0..cap as usize {
             m.put(FLAGS + 4 * i, &0x0100_0002u32.to_le_bytes()); // free
@@ -394,10 +394,10 @@ pub(crate) mod tests {
         let l = layout();
         assert!(read_all(&FakeMem::default(), &l).is_err(), "no header");
         let mut m = world(4, &[]);
-        m.put(HDR + 0xC, &u32::MAX.to_le_bytes());
+        m.put(HDR + 0x2C, &u32::MAX.to_le_bytes());
         assert!(read_all(&m, &l).unwrap_err().contains("capacity"));
         let mut m = world(4, &[]);
-        m.put(HDR + 8, &0u32.to_le_bytes());
+        m.put(HDR + 0x28, &0u32.to_le_bytes());
         assert!(read_all(&m, &l).is_err(), "stride 0");
         let mut map = layout_map();
         map.remove("QRY_INT_POS");

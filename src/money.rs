@@ -86,9 +86,15 @@ struct Check {
     stack: Option<(usize, i64)>,
 }
 
-/// A bank stack counts as such from this many dollars (the real ones hold 1,500,000).
+/// A bank stack counts as such from this many dollars (the wallet stacks stay below it).
 pub(crate) const BANK_MIN: i64 = 1_000_000;
-const BANK_FULL: i64 = 1_500_000;
+/// Bank stacks hold round amounts: a repair looks for one a dollar short of a multiple of this.
+const BANK_ROUND: i64 = 100_000;
+
+/// A bank stack one dollar short of a round amount (left so by an interrupted bank test).
+fn short_by_one(count: i64) -> bool {
+    count >= BANK_MIN - 1 && (count + 1) % BANK_ROUND == 0
+}
 
 #[derive(Default)]
 pub struct MoneyPlan {
@@ -129,13 +135,15 @@ impl MoneyPlan {
             Some(MoneyAction::BankRepair) => {
                 if self.bank_owed.is_none() {
                     if let Ok(s) = purse.read_counts() {
-                        if let Some(i) = s.stacks.iter().position(|k| k.count == BANK_FULL - 1) {
+                        if let Some(i) = s.stacks.iter().position(|k| short_by_one(k.count)) {
                             self.bank_owed = Some((i, i64::from(AMOUNT)));
                             self.bank(purse, false, now, out);
                             return;
                         }
                     }
-                    out.push(format!("BANK repair: no stack holds {}", BANK_FULL - 1));
+                    out.push(
+                        "BANK repair: no bank stack is one dollar short of a round amount".into(),
+                    );
                 } else {
                     out.push("BANK repair ignored: a dollar is still owed, use NumPad -".into());
                 }
@@ -484,7 +492,7 @@ mod tests {
     fn bank_purse() -> Fake {
         let mut p = Fake::new(0);
         p.total = 0;
-        p.bank = vec![1_500_000, 1_500_000, 1_000_000];
+        p.bank = vec![2_500_000, 2_500_000, 1_000_000];
         p
     }
 
@@ -495,21 +503,21 @@ mod tests {
         let (mut plan, mut purse) = (MoneyPlan::new(), bank_purse());
         let out = run(&mut plan, &mut purse, Some(MoneyAction::BankTake), 0);
         assert!(
-            out[0].contains("stack 2 1500000 -> 1499999"),
+            out[0].contains("stack 2 2500000 -> 2499999"),
             "first of the equal largest stacks: {out:?}"
         );
-        assert_eq!(purse.bank, vec![1_499_999, 1_500_000, 1_000_000]);
+        assert_eq!(purse.bank, vec![2_499_999, 2_500_000, 1_000_000]);
         let out = run(&mut plan, &mut purse, None, 1000);
         assert!(
-            out[0].contains("stack 2 holds 1499999 (expected 1499999, kept)"),
+            out[0].contains("stack 2 holds 2499999 (expected 2499999, kept)"),
             "{out:?}"
         );
         run(&mut plan, &mut purse, None, 3000);
         let out = run(&mut plan, &mut purse, Some(MoneyAction::BankTake), 4000);
         assert!(out[0].contains("give the dollar back first"), "{out:?}");
         let out = run(&mut plan, &mut purse, Some(MoneyAction::BankGive), 5000);
-        assert!(out[0].contains("1499999 -> 1500000"), "{out:?}");
-        assert_eq!(purse.bank, vec![1_500_000, 1_500_000, 1_000_000]);
+        assert!(out[0].contains("2499999 -> 2500000"), "{out:?}");
+        assert_eq!(purse.bank, vec![2_500_000, 2_500_000, 1_000_000]);
         let out = run(&mut plan, &mut purse, None, 6000);
         assert!(out[0].contains("kept"), "{out:?}");
     }
@@ -519,18 +527,18 @@ mod tests {
         let (mut plan, mut purse) = (MoneyPlan::new(), bank_purse());
         let out = run(&mut plan, &mut purse, Some(MoneyAction::BankGive), 0);
         assert!(out[0].contains("nothing was taken"), "{out:?}");
-        assert_eq!(purse.bank, vec![1_500_000, 1_500_000, 1_000_000]);
+        assert_eq!(purse.bank, vec![2_500_000, 2_500_000, 1_000_000]);
     }
 
     #[test]
     fn repair_gives_back_the_dollar_an_interrupted_test_left_missing() {
         let (mut plan, mut purse) = (MoneyPlan::new(), bank_purse());
         let out = run(&mut plan, &mut purse, Some(MoneyAction::BankRepair), 0);
-        assert!(out[0].contains("no stack holds 1499999"), "{out:?}");
-        purse.bank[1] = 1_499_999;
+        assert!(out[0].contains("one dollar short"), "{out:?}");
+        purse.bank[1] = 2_499_999;
         let out = run(&mut plan, &mut purse, Some(MoneyAction::BankRepair), 10);
-        assert!(out[0].contains("stack 3 1499999 -> 1500000"), "{out:?}");
-        assert_eq!(purse.bank, vec![1_500_000, 1_500_000, 1_000_000]);
+        assert!(out[0].contains("stack 3 2499999 -> 2500000"), "{out:?}");
+        assert_eq!(purse.bank, vec![2_500_000, 2_500_000, 1_000_000]);
     }
 
     #[test]
@@ -555,7 +563,7 @@ mod tests {
     fn a_game_overwrite_of_the_bank_count_is_reported() {
         let (mut plan, mut purse) = (MoneyPlan::new(), bank_purse());
         run(&mut plan, &mut purse, Some(MoneyAction::BankTake), 0);
-        purse.bank[0] = 1_500_000;
+        purse.bank[0] = 2_500_000;
         let out = run(&mut plan, &mut purse, None, 1000);
         assert!(out[0].contains("CHANGED BY THE GAME"), "{out:?}");
     }
