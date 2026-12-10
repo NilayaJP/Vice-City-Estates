@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 use super::economy::Loan;
 use super::fnv64;
 use super::market::Market;
-use super::state::{MonthSummary, Owned, State};
+use super::state::{Lease, MonthSummary, Owned, State, Viewing};
 
-pub const VERSION: u32 = 1;
+/// 1: owned properties and history. 2: adds `lease` and `viewing` lines (a version 1 file loads
+/// as a state without leases and without a viewing).
+pub const VERSION: u32 = 2;
 const HEADER: &str = "vce-state";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,6 +54,18 @@ pub fn to_text(state: &State) -> String {
             u8::from(o.insured),
             o.arrears,
             o.tenant_rent
+        ));
+    }
+    for l in &state.leases {
+        out.push_str(&format!(
+            "lease {} {} {} {} {}\n",
+            l.id, l.since_month, l.rent, l.deposit, l.arrears
+        ));
+    }
+    if let Some(v) = &state.viewing {
+        out.push_str(&format!(
+            "viewing {} {} {} {}\n",
+            v.id, v.door[0], v.door[1], v.door[2]
         ));
     }
     for h in &state.history {
@@ -142,6 +156,25 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
                     loan,
                     arrears: u32::try_from(num(arrears)?).map_err(|_| bad("bad arrears"))?,
                     tenant_rent: num(rent)?,
+                });
+            }
+            ["lease", id, since, rent, deposit, arrears] => state.leases.push(Lease {
+                id: (*id).to_string(),
+                since_month: num(since)?,
+                rent: num(rent)?,
+                deposit: num(deposit)?,
+                arrears: u32::try_from(num(arrears)?).map_err(|_| bad("bad arrears"))?,
+            }),
+            ["viewing", id, x, y, z] => {
+                let f = |s: &str| {
+                    s.parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or(bad("bad position"))
+                };
+                state.viewing = Some(Viewing {
+                    id: (*id).to_string(),
+                    door: [f(x)?, f(y)?, f(z)?],
                 });
             }
             ["history", month, income, expense] => state.history.push(MonthSummary {
@@ -239,7 +272,7 @@ mod tests {
     use crate::core::calendar::GameDate;
     use crate::core::catalog;
     use crate::core::options::Options;
-    use crate::core::state::Payment;
+    use crate::core::state::{Payment, Viewing};
 
     fn sample() -> State {
         let (c, _) = catalog::parse(catalog::SAMPLE);
@@ -286,7 +319,7 @@ mod tests {
         let s = sample();
         let text = to_text(&s);
         assert!(
-            text.starts_with("vce-state 1\n")
+            text.starts_with("vce-state 2\n")
                 && text.lines().last().unwrap().starts_with("checksum ")
         );
         assert_eq!(from_text(&text).unwrap(), s);
@@ -301,6 +334,70 @@ mod tests {
         );
     }
 
+    fn with_lease_and_viewing() -> State {
+        let (c, _) = catalog::parse(catalog::SAMPLE);
+        let o = Options::default();
+        let mut s = sample();
+        let r = s.prepare_rent(&c, &o, "villa_07", 0, i64::MAX).unwrap();
+        s.commit_rent(r, 24_315);
+        s.leases[0].arrears = 2;
+        s.viewing = Some(Viewing {
+            id: "boat_05".into(),
+            door: [220.25, -80.125, 0.5],
+        });
+        s
+    }
+
+    fn signed(body: &str) -> String {
+        format!("{body}checksum {:016x}\n", fnv64(body.as_bytes()))
+    }
+
+    #[test]
+    fn leases_and_the_viewing_survive_a_round_trip() {
+        let s = with_lease_and_viewing();
+        let text = to_text(&s);
+        assert!(text.contains("\nlease villa_07 24315 "), "{text}");
+        assert!(
+            text.contains("\nviewing boat_05 220.25 -80.125 0.5\n"),
+            "{text}"
+        );
+        assert_eq!(from_text(&text).unwrap(), s);
+        let plain = to_text(&sample());
+        assert!(!plain.contains("lease ") && !plain.contains("viewing "));
+    }
+
+    #[test]
+    fn a_version_1_file_still_loads() {
+        let v1 = signed(
+            "vce-state 1\nseed 7\nlast_month 24300\nmarket downtown 1010\n\
+             owned loft_01 24290 350000 800 1 0 0 - -\nhistory 24300 0 1125\n",
+        );
+        let s = from_text(&v1).unwrap();
+        assert_eq!(s.seed, 7);
+        assert_eq!(s.owned.len(), 1);
+        assert!(s.leases.is_empty() && s.viewing.is_none());
+    }
+
+    #[test]
+    fn bad_lease_and_viewing_lines_are_load_errors() {
+        for line in [
+            "lease villa_07 1 2 3",
+            "lease villa_07 1 2 3 x",
+            "lease villa_07 1 2 3 -1",
+            "viewing boat_05 1 2",
+            "viewing boat_05 1 2 z",
+            "viewing boat_05 1 2 NaN",
+            "viewing boat_05 1 2 inf",
+        ] {
+            let text = signed(&format!("vce-state 2\nseed 1\n{line}\n"));
+            assert!(
+                matches!(from_text(&text), Err(LoadError::Bad { line: 3, .. })),
+                "{line}: {:?}",
+                from_text(&text)
+            );
+        }
+    }
+
     #[test]
     fn damaged_files_are_recognised() {
         let text = to_text(&sample());
@@ -311,8 +408,8 @@ mod tests {
             Err(LoadError::BadChecksum)
         );
         assert_eq!(
-            from_text(&text.replace("vce-state 1", "vce-state 2")),
-            Err(LoadError::Newer(2))
+            from_text(&text.replace("vce-state 2", "vce-state 3")),
+            Err(LoadError::Newer(3))
         );
         let cut = &text[..text.len() / 2];
         assert!(matches!(
@@ -393,7 +490,7 @@ mod tests {
     fn a_file_from_a_newer_mod_is_left_alone() {
         let d = dir("new");
         let path = d.join("estates-state.txt");
-        let text = to_text(&sample()).replace("vce-state 1", "vce-state 9");
+        let text = to_text(&sample()).replace("vce-state 2", "vce-state 9");
         std::fs::write(&path, &text).unwrap();
         assert_eq!(load(&path), Loaded::TooNew(9));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "untouched");

@@ -806,7 +806,7 @@ pub mod tests {
         assert!(h.notes[0].contains("damaged"), "{:?}", h.notes);
         assert!(broken.state.owned.is_empty());
         // a newer file freezes the mod and is never overwritten
-        let newer = persist::to_text(&again.state).replace("vce-state 1", "vce-state 9");
+        let newer = persist::to_text(&again.state).replace("vce-state 2", "vce-state 9");
         std::fs::write(&path, &newer).unwrap();
         let mut frozen = controller(Some(path.clone()));
         assert!(frozen.is_frozen());
