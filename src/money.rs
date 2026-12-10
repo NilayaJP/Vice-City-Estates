@@ -44,6 +44,17 @@ pub trait Purse {
     fn read_counts(&mut self) -> Result<Snapshot, String> {
         self.read()
     }
+    /// The wallet: the count the game's own count function keeps for the cash item. Measured
+    /// live, it is exactly the cash the screen shows; the stacks also hold the bank and other
+    /// groups, so no sum of stacks is the wallet. The host pays from and into this figure only.
+    fn wallet(&mut self) -> Result<i64, String> {
+        self.read().map(|s| s.total)
+    }
+    /// The group tag of a stack read with its head: stacks of one group (bank, wallet, others)
+    /// share it. `None` when the private file does not say where it sits.
+    fn group_tag(&self, _stack: &Stack) -> Option<u32> {
+        None
+    }
     /// Every item of the player as (item hash, count), one entry per stack (for the live probes).
     fn items(&mut self) -> Result<Vec<(u32, i64)>, String> {
         Err("this purse cannot list items".into())
@@ -337,9 +348,191 @@ fn read(purse: &mut dyn Purse, out: &mut Vec<String>) {
     out.push(format!("MONEY read took {took} ms"));
 }
 
+/// Cash stacks that share a group tag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub tag: Option<u32>,
+    pub stacks: usize,
+    pub sum: i64,
+    pub largest: i64,
+}
+
+/// The cash as the host may count it.
+///
+/// Measured live: the game's own count (the wallet) matched the cash on screen, while the sum of
+/// all stacks was the screen's cash plus bank plus a further group of stacks that no display
+/// shows. Splitting the stacks by size (the old rule) was wrong both ways, so the host takes the
+/// wallet from the game's count only and never touches or counts the bank. The bank figure here
+/// is a view for the probes, not used by the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneyView {
+    /// The game's own count of the cash item: the wallet on screen.
+    pub wallet: i64,
+    /// Every stack together.
+    pub all: i64,
+    pub stacks: usize,
+    /// One entry per group tag, the group of the largest stack first, then by sum.
+    pub groups: Vec<Group>,
+}
+
+/// Which figure of a [`MoneyView`] equals the bank on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BankMatch {
+    /// The sum of one group.
+    Group(Option<u32>),
+    /// The sum of one group less the wallet (the wallet stack sits in that group).
+    GroupLessWallet(Option<u32>),
+    /// Every stack less the wallet.
+    AllLessWallet,
+}
+
+impl MoneyView {
+    /// `stacks` = (count, group tag) per stack; `wallet` = the game's own count.
+    pub fn new(wallet: i64, stacks: &[(i64, Option<u32>)]) -> MoneyView {
+        let mut groups: Vec<Group> = Vec::new();
+        for (count, tag) in stacks {
+            let g = match groups.iter_mut().find(|g| g.tag == *tag) {
+                Some(g) => g,
+                None => {
+                    groups.push(Group {
+                        tag: *tag,
+                        stacks: 0,
+                        sum: 0,
+                        largest: i64::MIN,
+                    });
+                    groups.last_mut().unwrap()
+                }
+            };
+            g.stacks += 1;
+            g.sum = g.sum.saturating_add(*count);
+            g.largest = g.largest.max(*count);
+        }
+        groups.sort_by_key(|g| (std::cmp::Reverse(g.largest), std::cmp::Reverse(g.sum)));
+        MoneyView {
+            wallet,
+            all: stacks.iter().fold(0i64, |a, (c, _)| a.saturating_add(*c)),
+            stacks: stacks.len(),
+            groups,
+        }
+    }
+
+    /// A full read of the purse (heads included, for the group tags).
+    pub fn read(purse: &mut dyn Purse) -> Result<MoneyView, String> {
+        let s = purse.read()?;
+        let stacks: Vec<(i64, Option<u32>)> = s
+            .stacks
+            .iter()
+            .map(|k| (k.count, purse.group_tag(k)))
+            .collect();
+        Ok(MoneyView::new(s.total, &stacks))
+    }
+
+    /// The bank as inferred from the measurement: the group that holds the largest stack (the
+    /// bank's capped stacks), `None` without group tags (then the bank cannot be told apart).
+    pub fn bank_guess(&self) -> Option<i64> {
+        self.groups
+            .first()
+            .filter(|g| g.tag.is_some())
+            .map(|g| g.sum)
+    }
+
+    /// The first figure that equals `screen_bank`: a group, a group less the wallet, every
+    /// stack less the wallet.
+    pub fn match_bank(&self, screen_bank: i64) -> Option<BankMatch> {
+        // without tags there is one untagged group: every stack, covered by the last check
+        let tagged = || self.groups.iter().filter(|g| g.tag.is_some());
+        if let Some(g) = tagged().find(|g| g.sum == screen_bank) {
+            return Some(BankMatch::Group(g.tag));
+        }
+        if let Some(g) = tagged().find(|g| g.sum.saturating_sub(self.wallet) == screen_bank) {
+            return Some(BankMatch::GroupLessWallet(g.tag));
+        }
+        (self.all.saturating_sub(self.wallet) == screen_bank).then_some(BankMatch::AllLessWallet)
+    }
+}
+
+/// A group tag as text (`?` when the private file does not name it).
+pub fn tag_text(tag: Option<u32>) -> String {
+    tag.map_or("?".into(), |t| format!("{t:08x}"))
+}
+
+/// The measured shape with made-up tags and order: 665 capped bank stacks, a round bank stack
+/// and a bank remainder; five stacks of a further group worth 2,000,000 together that no display
+/// shows; the wallet stack and an empty stack. The screen showed cash 831 and the bank alone
+/// (998,621,805).
+#[cfg(test)]
+pub(crate) fn measured_shape() -> Vec<(i64, Option<u32>)> {
+    const BANK: Option<u32> = Some(0x1111_0001);
+    const OTHER: Option<u32> = Some(0x2222_0002);
+    let mut s: Vec<(i64, Option<u32>)> = vec![(600_000, OTHER), (90_000, OTHER)];
+    s.extend((0..665).map(|_| (1_500_000, BANK)));
+    s.extend([
+        (121_805, BANK),
+        (300_000, OTHER),
+        (10_000, OTHER),
+        (1_000_000, BANK),
+        (1_000_000, OTHER),
+        (831, BANK),
+        (0, BANK),
+    ]);
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_of_the_measured_shape_finds_the_screen_figures() {
+        let stacks = measured_shape();
+        assert_eq!(stacks.len(), 674);
+        let v = MoneyView::new(831, &stacks);
+        assert_eq!(v.wallet, 831, "the wallet is the game's own count");
+        assert_eq!(v.all, 831 + 998_621_805 + 2_000_000);
+        assert_eq!(v.groups.len(), 2);
+        assert_eq!(v.groups[0].stacks, 669);
+        assert_eq!(v.groups[0].largest, 1_500_000);
+        assert_eq!(v.groups[1].sum, 2_000_000);
+        // the wallet stack sits in the bank group here, so the bank is that group less the wallet
+        assert_eq!(v.bank_guess(), Some(998_621_805 + 831));
+        assert_eq!(
+            v.match_bank(998_621_805),
+            Some(BankMatch::GroupLessWallet(Some(0x1111_0001)))
+        );
+        assert_eq!(
+            v.match_bank(998_622_636),
+            Some(BankMatch::Group(Some(0x1111_0001)))
+        );
+        assert_eq!(v.match_bank(1), None);
+        // the old split by stack size: 1,122,636 in the wallet, far from the 831 on screen
+        let below: i64 = stacks
+            .iter()
+            .map(|s| s.0)
+            .filter(|c| (0..BANK_MIN).contains(c))
+            .sum();
+        assert_eq!(below, 1_122_636);
+        let wide: i64 = stacks.iter().map(|s| s.0).filter(|c| *c >= BANK_MIN).sum();
+        assert_eq!(wide, 999_500_000, "and the bank 878,195 too high");
+    }
+
+    #[test]
+    fn without_group_tags_the_bank_cannot_be_told_apart() {
+        let stacks: Vec<(i64, Option<u32>)> = measured_shape()
+            .into_iter()
+            .map(|(c, _)| (c, None))
+            .collect();
+        let v = MoneyView::new(831, &stacks);
+        assert_eq!(v.groups.len(), 1);
+        assert_eq!(v.bank_guess(), None);
+        assert_eq!(
+            v.match_bank(998_621_805),
+            None,
+            "the other group is in the sum"
+        );
+        assert_eq!(v.match_bank(1_000_621_805), Some(BankMatch::AllLessWallet));
+        assert_eq!(tag_text(None), "?");
+        assert_eq!(tag_text(Some(0xAB)), "000000ab");
+    }
 
     /// A purse where changes land one frame later, like the game's transactions.
     struct Fake {

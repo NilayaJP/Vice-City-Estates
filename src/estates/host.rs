@@ -18,7 +18,7 @@ use crate::core::controller::{Host, MoveState};
 use crate::core::events::Context;
 use crate::core::parking::Tracked;
 use crate::fleet::Fleet;
-use crate::money::{Purse, BANK_MIN};
+use crate::money::Purse;
 use crate::natives::{Args, Handle};
 use crate::run2::{self, Game};
 use crate::run4::{self, Engine};
@@ -338,18 +338,17 @@ impl GameHost {
             .to_vec()
     }
 
-    /// The wallet: the cash stacks below the bank size (the bank is not reachable by the game's
-    /// transactions, so the mod pays from and into the wallet only).
+    /// The wallet: the game's own count of the cash item, which is the cash on screen (measured).
+    /// No sum of stacks is used: the stacks also hold the bank and a group no display shows,
+    /// and a split by stack size was measured wrong. The bank is neither counted nor touched.
     fn wallet_now(&mut self) -> Option<i64> {
         let purse = self.parts.purse.as_mut()?;
-        match purse.read_counts() {
-            Ok(s) => Some(
-                s.stacks
-                    .iter()
-                    .filter(|k| k.count >= 0 && k.count < BANK_MIN)
-                    .map(|k| k.count)
-                    .sum(),
-            ),
+        match purse.wallet() {
+            Ok(w) if w >= 0 => Some(w),
+            Ok(w) => {
+                self.money_note(format!("ESTATES money: the game counts a wallet of {w}"));
+                None
+            }
             Err(e) => {
                 self.money_note(format!("ESTATES money: {e}"));
                 None
@@ -732,8 +731,11 @@ mod tests {
 
     #[derive(Default)]
     struct PurseLog {
+        /// The game's own count (the wallet on screen).
         wallet: i64,
         bank: i64,
+        /// Further stacks besides the wallet and bank stack (bank, other groups).
+        extra: Vec<i64>,
         takes: Vec<u32>,
         gives: Vec<u32>,
         refuse: bool,
@@ -745,18 +747,23 @@ mod tests {
     impl Purse for FakePurse {
         fn read(&mut self) -> Result<Snapshot, String> {
             let p = self.0.lock().unwrap();
+            let mut stacks = vec![
+                Stack {
+                    count: p.wallet,
+                    head: vec![],
+                },
+                Stack {
+                    count: p.bank,
+                    head: vec![],
+                },
+            ];
+            stacks.extend(p.extra.iter().map(|c| Stack {
+                count: *c,
+                head: vec![],
+            }));
             Ok(Snapshot {
-                total: p.wallet + p.bank,
-                stacks: vec![
-                    Stack {
-                        count: p.wallet,
-                        head: vec![],
-                    },
-                    Stack {
-                        count: p.bank,
-                        head: vec![],
-                    },
-                ],
+                total: p.wallet,
+                stacks,
             })
         }
         fn give(&mut self, n: u32) -> Result<bool, String> {
@@ -1030,6 +1037,36 @@ mod tests {
         assert!(h.take_log().iter().any(|l| l.contains("wallet limit")));
         p.lock().unwrap().refuse = true;
         assert!(!h.charge(10) && !h.credit(10));
+    }
+
+    #[test]
+    fn the_wallet_is_the_games_count_not_a_split_of_the_stacks_by_size() {
+        // the measured shape (made-up tags and order): the stacks below the old bank size sum to
+        // 1,122,636, the screen and the game's count say 831
+        let (mut h, p, _) = full();
+        {
+            let mut l = p.lock().unwrap();
+            l.wallet = 831;
+            l.bank = 0;
+            l.extra = crate::money::measured_shape()
+                .into_iter()
+                .map(|(c, _)| c)
+                .filter(|c| *c != 831)
+                .collect();
+        }
+        h.begin(0);
+        assert_eq!(h.available_money(), 831);
+        assert!(!h.charge(832), "never more than the wallet on screen");
+        assert!(p.lock().unwrap().takes.is_empty());
+        assert!(h.charge(831));
+        assert_eq!(p.lock().unwrap().takes, vec![831]);
+        assert_eq!(h.available_money(), 0, "the loss counts at once");
+        // a negative count from the game is not a wallet
+        p.lock().unwrap().wallet = -1;
+        h.begin(10_000);
+        assert_eq!(h.available_money(), 0);
+        assert!(!h.charge(1));
+        assert!(h.take_log().iter().any(|l| l.contains("wallet of -1")));
     }
 
     #[test]

@@ -29,6 +29,9 @@ pub struct Layout {
     pub item_def: usize,
     pub def_hash: usize,
     pub item_count: usize,
+    /// Optional `ITEM_GROUP_TAG`: a 32-bit value in the item that stacks of one group share
+    /// (only read for the `lt money` view; the host does not need it).
+    pub item_group_tag: Option<usize>,
 }
 
 impl Layout {
@@ -70,6 +73,7 @@ impl Layout {
             item_def: get("ITEM_DEF")?,
             def_hash: get("DEF_HASH")?,
             item_count: get("ITEM_COUNT")?,
+            item_group_tag: map.get("ITEM_GROUP_TAG").copied(),
         })
     }
 }
@@ -218,19 +222,37 @@ impl GamePurse {
     }
 }
 
-impl Purse for GamePurse {
-    fn read(&mut self) -> Result<Snapshot, String> {
-        let inv = self.inventory()?;
+impl GamePurse {
+    /// The game's own count of the cash item (the wallet on screen, measured).
+    fn count(&self, inv: usize) -> i64 {
         // SAFETY: the game's count function: (item query, item hash) -> count.
         let total = unsafe {
             let f: unsafe extern "system" fn(usize, u32) -> i32 =
                 std::mem::transmute(self.item_count_fn);
             f(inv + self.layout.query, self.item)
         };
+        i64::from(total)
+    }
+}
+
+impl Purse for GamePurse {
+    fn read(&mut self) -> Result<Snapshot, String> {
+        let inv = self.inventory()?;
         Ok(Snapshot {
-            total: i64::from(total),
+            total: self.count(inv),
             stacks: self.stacks(inv, true)?,
         })
+    }
+
+    fn wallet(&mut self) -> Result<i64, String> {
+        let inv = self.inventory()?;
+        Ok(self.count(inv))
+    }
+
+    fn group_tag(&self, stack: &Stack) -> Option<u32> {
+        let at = self.layout.item_group_tag?;
+        let b = stack.head.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     fn read_counts(&mut self) -> Result<Snapshot, String> {
@@ -414,6 +436,7 @@ mod tests {
             item_def: 0x10,
             def_hash: 0x4,
             item_count: 0x18,
+            item_group_tag: Some(0x24),
         }
     }
 
@@ -445,6 +468,7 @@ mod tests {
             put(at + l.item_def, &def.to_le_bytes());
             put(at + l.item_count, &count.to_le_bytes());
             put(at, &[tag]);
+            put(at + 0x24, &[tag, 0, 0, 0x7E]);
             at
         };
         let wallet = item(def_cash, 480, 0xA1, &mut alloc);
@@ -510,6 +534,18 @@ mod tests {
         assert_eq!(s.stacks[0].head[0], 0xA1);
         assert_eq!(s.stacks[1].head[0], 0xB2);
         assert_eq!(s.stacks[0].head.len(), HEAD_BYTES);
+        assert_eq!(
+            w.purse.wallet(),
+            Ok(500),
+            "the wallet is the game's own count"
+        );
+        assert_eq!(w.purse.group_tag(&s.stacks[1]), Some(0x7E00_00B2));
+        let counts_only = w.purse.read_counts().unwrap();
+        assert_eq!(
+            w.purse.group_tag(&counts_only.stacks[0]),
+            None,
+            "no head, no tag"
+        );
 
         assert_eq!(w.purse.take(1), Ok(true));
         assert_eq!((LAST[0].load(SeqCst), LAST[1].load(SeqCst)), (-1, 0xDE));

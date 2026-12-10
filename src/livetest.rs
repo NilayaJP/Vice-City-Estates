@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::estates::desk::HostAsk;
 use crate::fleet::Tracked;
-use crate::money::{Purse, Stack, BANK_MIN};
+use crate::money::{tag_text, BankMatch, MoneyView, Purse};
 use crate::natives::{Args, Handle};
 use crate::run2::{self, Game};
 use crate::run4;
@@ -51,7 +51,8 @@ const MAX_DELAY_S: u64 = 60;
 const SKIP_CHECKS_MS: [u64; 3] = [1_000, 5_000, 30_000];
 const MONEY_CHECKS_MS: [u64; 2] = [1_000, 3_000];
 const REFRESH_CHECK_MS: u64 = 1_000;
-const MAX_STACK_LINES: usize = 16;
+const MAX_STACK_LINES: usize = 40;
+const MAX_GROUP_LINES: usize = 16;
 const MAX_FLEET_LINES: usize = 30;
 const MAX_INV_LINES: usize = 80;
 const MAX_DIFF_LINES: usize = 40;
@@ -69,7 +70,8 @@ pub enum Cmd {
     Wanted,
     InVehicle,
     Interior,
-    Money,
+    /// `lt money [SCREEN_CASH SCREEN_BANK]`: the figures the owner reads off the screen, checked.
+    Money(Option<(i64, i64)>),
     Hud,
     Inv,
     FleetKey,
@@ -124,7 +126,14 @@ pub fn parse(words: &[&str]) -> Result<Cmd, String> {
         "wanted" => plain(Cmd::Wanted),
         "invehicle" => plain(Cmd::InVehicle),
         "interior" => plain(Cmd::Interior),
-        "money" => plain(Cmd::Money),
+        "money" => match rest {
+            [] => Ok(Cmd::Money(None)),
+            [cash, bank] => match (cash.parse::<i64>(), bank.parse::<i64>()) {
+                (Ok(c), Ok(b)) if c >= 0 && b >= 0 => Ok(Cmd::Money(Some((c, b)))),
+                _ => Err("`lt money [SCREEN_CASH SCREEN_BANK]`: whole dollars, decimal".into()),
+            },
+            _ => Err("`lt money [SCREEN_CASH SCREEN_BANK]`: none or both figures".into()),
+        },
         "hud" => plain(Cmd::Hud),
         "inv" => plain(Cmd::Inv),
         "fleetkey" => plain(Cmd::FleetKey),
@@ -208,7 +217,7 @@ pub fn parse(words: &[&str]) -> Result<Cmd, String> {
 
 pub const HELP: [&str; 7] = [
     "lt date | wanted | invehicle | interior: raw readings through the [natives] commands",
-    "lt money: every cash stack and how the host sorts it | lt hud: the wallet now, compare with the screen",
+    "lt money [SCREEN_CASH SCREEN_BANK]: wallet, stack groups, odd stacks, MATCH/MISMATCH with the screen | lt hud: the wallet now",
     "lt inv: item hashes with counts | lt fleetkey: fleet keys vs vehicle record ids | lt thread: frame threads",
     "lt snap A|B [SECONDS] | lt diff | lt pause [on|off]: candidate pause bytes (read by the logger thread)",
     "WRITES end with go: lt charge N go | lt credit N go (N 1..100 dollars) | lt hudrefresh go | lt skip H go (H 1..24)",
@@ -309,21 +318,15 @@ fn clock_line(game: &mut dyn Game) -> String {
     )
 }
 
-/// (wallet, bank, other) sums with their stack counts, sorted the way the host sorts stacks.
-pub fn split(stacks: &[Stack]) -> ((i64, usize), (i64, usize), usize) {
-    let mut w = (0i64, 0usize);
-    let mut b = (0i64, 0usize);
-    let mut other = 0;
-    for s in stacks {
-        if (0..BANK_MIN).contains(&s.count) {
-            w = (w.0.saturating_add(s.count), w.1 + 1);
-        } else if s.count >= BANK_MIN {
-            b = (b.0.saturating_add(s.count), b.1 + 1);
-        } else {
-            other += 1;
-        }
+/// The bank as the view infers it (the group of the largest stack), or why it cannot.
+fn bank_text(v: &MoneyView) -> String {
+    match v.bank_guess() {
+        Some(b) => format!(
+            "${b} (group {})",
+            tag_text(v.groups.first().and_then(|g| g.tag))
+        ),
+        None => "unknown ([layout] ITEM_GROUP_TAG not set)".into(),
     }
-    (w, b, other)
 }
 
 fn hex(b: &[u8]) -> String {
@@ -488,7 +491,7 @@ impl LiveTest {
                     ped_reading(game, &cmd, ped)
                 ));
             }
-            Cmd::Money | Cmd::Hud | Cmd::Inv | Cmd::HudRefresh => {
+            Cmd::Money(_) | Cmd::Hud | Cmd::Inv | Cmd::HudRefresh => {
                 let Some(purse) = ctx.purse.as_deref_mut() else {
                     out.push(format!(
                         "Q{n} LT refused: the cash layer is not set up ([run3] enabled plus its [funcs]/[globals]/[layout]/[ids])"
@@ -496,13 +499,13 @@ impl LiveTest {
                     return;
                 };
                 match cmd {
-                    Cmd::Money => money_lines(n, purse, out),
-                    Cmd::Hud => match purse.read() {
-                        Ok(s) => {
-                            let ((w, _), (b, _), _) = split(&s.stacks);
+                    Cmd::Money(screen) => money_lines(n, purse, screen, out),
+                    Cmd::Hud => match MoneyView::read(purse) {
+                        Ok(v) => {
                             out.push(format!(
-                                "Q{n} LT hud: the host's wallet is ${w} (game total {}, bank ${b}); {}; tell the cash shown on screen",
-                                s.total,
+                                "Q{n} LT hud: the host's wallet is ${} (the game's own count; bank view {}); {}; tell the cash shown on screen",
+                                v.wallet,
+                                bank_text(&v),
                                 purse.refresh_state().unwrap_or_else(|| "no refresh state".into())
                             ));
                         }
@@ -621,14 +624,14 @@ impl LiveTest {
             ));
             return;
         };
-        let before = match purse.read() {
-            Ok(s) => s,
+        let before = match MoneyView::read(purse) {
+            Ok(v) => v,
             Err(e) => {
                 out.push(format!("Q{n} LT {what} refused: {e}"));
                 return;
             }
         };
-        let ((w, _), (b, _), _) = split(&before.stacks);
+        let w = before.wallet;
         let a = i64::from(amount);
         if !credit && a > w {
             out.push(format!(
@@ -652,7 +655,7 @@ impl LiveTest {
         } else {
             purse.take(amount)
         };
-        let before_text = format!("before: game total {} wallet ${w} bank ${b}", before.total);
+        let before_text = format!("before: wallet ${w} bank view {}", bank_text(&before));
         match r {
             Ok(true) => {
                 let expected = if credit { w + a } else { w - a };
@@ -698,14 +701,11 @@ impl LiveTest {
                     expected,
                     after,
                 } => {
-                    let text = match ctx.purse.as_deref_mut().map(|p| p.read_counts()) {
-                        Some(Ok(s)) => {
-                            let ((w, _), (b, _), _) = split(&s.stacks);
-                            format!(
-                                "wallet ${w} (expected ${expected}) bank ${b}{}",
-                                if w == expected { "" } else { " MISMATCH" }
-                            )
-                        }
+                    let text = match ctx.purse.as_deref_mut().map(|p| p.wallet()) {
+                        Some(Ok(w)) => format!(
+                            "wallet ${w} (expected ${expected}){}",
+                            if w == expected { "" } else { " MISMATCH" }
+                        ),
                         Some(Err(e)) => e,
                         None => "the cash layer is gone".into(),
                     };
@@ -769,7 +769,15 @@ fn ped_reading(game: &mut dyn Game, cmd: &Cmd, ped: Handle) -> String {
     }
 }
 
-fn money_lines(n: usize, purse: &mut (dyn Purse + Send), out: &mut Vec<String>) {
+/// `lt money`: the wallet (the game's own count, what the host uses), every stack group, every
+/// stack whose count differs from the most common one (index, count, group, head), and with
+/// the screen figures a MATCH/MISMATCH line for cash and bank.
+fn money_lines(
+    n: usize,
+    purse: &mut (dyn Purse + Send),
+    screen: Option<(i64, i64)>,
+    out: &mut Vec<String>,
+) {
     let s = match purse.read() {
         Ok(s) => s,
         Err(e) => {
@@ -777,24 +785,90 @@ fn money_lines(n: usize, purse: &mut (dyn Purse + Send), out: &mut Vec<String>) 
             return;
         }
     };
-    let ((w, nw), (b, nb), other) = split(&s.stacks);
+    let tags: Vec<Option<u32>> = s.stacks.iter().map(|k| purse.group_tag(k)).collect();
+    let pairs: Vec<(i64, Option<u32>)> = s
+        .stacks
+        .iter()
+        .zip(&tags)
+        .map(|(k, t)| (k.count, *t))
+        .collect();
+    let v = MoneyView::new(s.total, &pairs);
     out.push(format!(
-        "Q{n} LT money: game total {}, {} stack(s); host view: wallet ${w} ({nw} stack(s)), bank ${b} ({nb}), other {other}",
-        s.total,
-        s.stacks.len()
+        "Q{n} LT money: wallet ${} (the game's own count; the host uses only this); {} stack(s) hold ${} in all; bank view {}",
+        v.wallet,
+        v.stacks,
+        v.all,
+        bank_text(&v)
     ));
-    for (i, st) in s.stacks.iter().enumerate().take(MAX_STACK_LINES) {
-        let kind = if (0..BANK_MIN).contains(&st.count) {
-            "wallet"
-        } else if st.count >= BANK_MIN {
-            "bank"
-        } else {
-            "other"
+    for g in v.groups.iter().take(MAX_GROUP_LINES) {
+        out.push(format!(
+            "Q{n} LT money group {}: {} stack(s), ${}, largest ${}",
+            tag_text(g.tag),
+            g.stacks,
+            g.sum,
+            g.largest
+        ));
+    }
+    // the most common count (the capped bank stacks) is summed up, every other stack is listed
+    let mut seen: HashMap<i64, usize> = HashMap::new();
+    for k in &s.stacks {
+        *seen.entry(k.count).or_default() += 1;
+    }
+    let common = seen
+        .iter()
+        .max_by_key(|(c, m)| (**m, **c))
+        .map(|(c, m)| (*c, *m));
+    let mut listed = 0;
+    for (i, (k, t)) in s.stacks.iter().zip(&tags).enumerate() {
+        if common.is_some_and(|(c, m)| m > 1 && k.count == c) {
+            continue;
+        }
+        listed += 1;
+        if listed > MAX_STACK_LINES {
+            continue;
+        }
+        out.push(format!(
+            "Q{n} LT money stack {i}: count {} group {} head {}",
+            k.count,
+            tag_text(*t),
+            hex(&k.head[..k.head.len().min(48)])
+        ));
+    }
+    if let Some((c, m)) = common.filter(|(_, m)| *m > 1) {
+        out.push(format!(
+            "Q{n} LT money: {m} stack(s) of ${c} not listed; {listed} listed{}",
+            if listed > MAX_STACK_LINES {
+                format!(" (first {MAX_STACK_LINES} shown)")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    if let Some((cash, bank)) = screen {
+        out.push(format!(
+            "Q{n} LT money check cash: screen ${cash}, wallet ${} {}",
+            v.wallet,
+            if v.wallet == cash {
+                "MATCH"
+            } else {
+                "MISMATCH"
+            }
+        ));
+        let bank_line = match v.match_bank(bank) {
+            Some(BankMatch::Group(t)) => format!("MATCH: the sum of group {}", tag_text(t)),
+            Some(BankMatch::GroupLessWallet(t)) => format!(
+                "MATCH: the sum of group {} less the wallet (the wallet stack sits in it)",
+                tag_text(t)
+            ),
+            Some(BankMatch::AllLessWallet) => "MATCH: every stack less the wallet".into(),
+            None => format!(
+                "MISMATCH: no group, no group less the wallet, not every stack less the wallet (all less wallet ${})",
+                v.all.saturating_sub(v.wallet)
+            ),
         };
         out.push(format!(
-            "Q{n} LT money stack {i}: count {} -> {kind} head {}",
-            st.count,
-            hex(&st.head[..st.head.len().min(16)])
+            "Q{n} LT money check bank: screen ${bank}, bank view {}; {bank_line}",
+            bank_text(&v)
         ));
     }
 }
@@ -1096,7 +1170,7 @@ pub fn logger_tick() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::money::Snapshot;
+    use crate::money::{Snapshot, Stack};
     use crate::natives::Results;
     use std::collections::{BTreeMap, HashSet};
 
@@ -1145,6 +1219,8 @@ mod tests {
     #[derive(Default)]
     struct FakePurse {
         stacks: Vec<i64>,
+        /// Group tags per stack (empty: no tags, like a private file without ITEM_GROUP_TAG).
+        tags: Vec<Option<u32>>,
         refuse: bool,
         items: Vec<(u32, i64)>,
         refresh: bool,
@@ -1153,16 +1229,28 @@ mod tests {
     impl Purse for FakePurse {
         fn read(&mut self) -> Result<Snapshot, String> {
             Ok(Snapshot {
-                total: self.stacks.iter().filter(|c| **c < BANK_MIN).sum(),
+                // the game's own count: the wallet stack (the first), never a sum of stacks
+                total: self.stacks.first().copied().unwrap_or(0),
                 stacks: self
                     .stacks
                     .iter()
-                    .map(|c| Stack {
+                    .enumerate()
+                    .map(|(i, c)| Stack {
                         count: *c,
-                        head: vec![0xAB; 0x20],
+                        head: match self.tags.get(i) {
+                            Some(Some(t)) => t.to_le_bytes().to_vec(),
+                            _ => vec![0xAB; 0x20],
+                        },
                     })
                     .collect(),
             })
+        }
+        fn group_tag(&self, stack: &Stack) -> Option<u32> {
+            if self.tags.is_empty() {
+                return None;
+            }
+            let b = stack.head.get(..4)?;
+            Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         }
         fn give(&mut self, n: u32) -> Result<bool, String> {
             if self.refuse {
@@ -1491,28 +1579,100 @@ mod tests {
     }
 
     #[test]
-    fn money_lists_stacks_as_the_host_sorts_them() {
+    fn money_shows_the_games_count_as_the_wallet_and_lists_the_odd_stacks() {
         let mut lt = LiveTest::new(None, None, false);
         let mut g = FakeGame::default();
         let mut p = FakePurse {
-            stacks: vec![500, 2_500_000, -1],
+            stacks: vec![500, 2_500_000, 2_500_000, -1],
             ..Default::default()
         };
         let out = run_lines(&mut lt, &mut g, Some(&mut p), &["lt money", "lt hud"], 0);
         assert!(
-            out[0].contains("wallet $500 (1 stack(s)), bank $2500000 (1), other 1"),
+            out[0].contains("wallet $500 (the game's own count")
+                && out[0].contains("4 stack(s) hold $5000499 in all")
+                && out[0].contains("bank view unknown"),
             "{out:?}"
         );
         assert!(
-            out[1].contains("count 500 -> wallet head abababab"),
+            out[1].contains("group ?: 4 stack(s), $5000499, largest $2500000"),
             "{out:?}"
         );
-        assert!(out[2].contains("-> bank"), "{out:?}");
-        assert!(out[3].contains("-> other"), "{out:?}");
         assert!(
-            out[4].contains("wallet is $500") && out[4].contains("tell the cash"),
+            out[2].contains("stack 0: count 500 group ? head abababab"),
             "{out:?}"
         );
+        assert!(out[3].contains("stack 3: count -1"), "{out:?}");
+        assert!(
+            out[4].contains("2 stack(s) of $2500000 not listed; 2 listed"),
+            "{out:?}"
+        );
+        assert!(
+            out[5].contains("wallet is $500") && out[5].contains("tell the cash"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn money_checks_the_screen_figures_on_the_measured_shape() {
+        let mut lt = LiveTest::new(None, None, false);
+        let mut g = FakeGame::default();
+        let mut shape = crate::money::measured_shape();
+        // the wallet stack first, as the fake purse counts it
+        let w = shape.iter().position(|s| s.0 == 831).unwrap();
+        let wallet = shape.remove(w);
+        shape.insert(0, wallet);
+        let mut p = FakePurse {
+            stacks: shape.iter().map(|s| s.0).collect(),
+            tags: shape.iter().map(|s| s.1).collect(),
+            ..Default::default()
+        };
+        let out = run_lines(
+            &mut lt,
+            &mut g,
+            Some(&mut p),
+            &["lt money 831 998621805", "lt money 832 5"],
+            0,
+        );
+        assert!(out[0].contains("wallet $831"), "{out:?}");
+        assert!(out[0].contains("674 stack(s) hold $1000622636"), "{out:?}");
+        assert!(out[1].contains("group 11110001: 669 stack(s)"), "{out:?}");
+        assert!(
+            out[2].contains("group 22220002: 5 stack(s), $2000000"),
+            "{out:?}"
+        );
+        let check: Vec<&String> = out.iter().filter(|l| l.contains("check")).collect();
+        assert_eq!(check.len(), 4, "{out:?}");
+        assert!(
+            check[0].contains("screen $831, wallet $831 MATCH"),
+            "{out:?}"
+        );
+        assert!(
+            check[1].contains("MATCH: the sum of group 11110001 less the wallet"),
+            "{out:?}"
+        );
+        assert!(check[2].ends_with("MISMATCH"), "{out:?}");
+        assert!(check[3].contains("bank: screen $5") && check[3].contains("MISMATCH"));
+        // every stack but the 665 capped ones is listed
+        assert!(out
+            .iter()
+            .any(|l| l.contains("665 stack(s) of $1500000 not listed; 9 listed")));
+    }
+
+    #[test]
+    fn money_takes_both_screen_figures_or_none() {
+        assert_eq!(parse(&["money"]), Ok(Cmd::Money(None)));
+        assert_eq!(
+            parse(&["money", "831", "5"]),
+            Ok(Cmd::Money(Some((831, 5))))
+        );
+        for bad in [
+            &["money", "1"][..],
+            &["money", "1", "x"],
+            &["money", "-1", "2"],
+            &["money", "1", "2", "3"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1536,7 +1696,10 @@ mod tests {
             out[0].contains("charge $10 queued") && out[0].contains("expect wallet $40"),
             "{out:?}"
         );
-        assert!(out[0].contains("bank $2500000"), "{out:?}");
+        assert!(
+            out[0].contains("before: wallet $50 bank view unknown"),
+            "{out:?}"
+        );
         assert!(step_at(&mut lt, &mut g, Some(&mut p), 999).is_empty());
         let out = step_at(&mut lt, &mut g, Some(&mut p), 1_000);
         assert_eq!(out.len(), 1);
