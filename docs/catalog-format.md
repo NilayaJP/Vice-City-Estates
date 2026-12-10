@@ -22,7 +22,9 @@ One block per property, from `property ID` to `end`. One key per line, then its 
 | `district` | word | yes | the market moves prices per district |
 | `price` | whole dollars, 1 to 1,000,000,000,000 | yes | base price |
 | `condition` | 0 to 1000 | no (800) | per mille |
-| `garage`, `storage` | whole number, 0 to 1000 | no (0) | slots |
+| `garage` | whole number, 0 to 1000 | no (0) | slots |
+| `storage` | whole number, 0 to 200 | no (by price: 4, 12 or 30) | item slots of the stash; `0` means no storage |
+| `safe` | whole dollars, 0 to 100,000,000 | no (by price: 10,000, 100,000 or 1,000,000) | the most cash the safe holds; `0` means no safe |
 | `features` | words | no | for example `pool alarm_basic` |
 | `entrance` | x y z | yes | where the player stands to use the menu for this house |
 | `interior` | name key | for offering | the game interior behind the door |
@@ -60,6 +62,10 @@ Everything else shows "Not available" in the menu with the reason: not checked y
 
 Resting in your own or rented house gives a recovery level from 0 to 3. Without a `rest` key it follows the base price: below $500,000 gives 1, below $3,000,000 gives 2, from $3,000,000 gives 3. `rest 0` turns it off for that house.
 
+## Storage and safe
+
+Every home you own or rent has a stash for items and a safe for cash. Without `storage` and `safe` keys they follow the same price tiers: below $500,000 gives 4 slots and $10,000, below $3,000,000 gives 12 slots and $100,000, from $3,000,000 gives 30 slots and $1,000,000. A slot holds one kind of item, at most 999 of it. The `storage_extension` upgrade adds 40 slots to an owned home (200 at most), but not to a home with `storage 0`.
+
 ## Sample
 
 ```text
@@ -72,6 +78,7 @@ price 420000
 condition 850
 garage 2
 storage 20
+safe 50000
 features alarm_basic
 entrance 100.0 200.0 5.0
 interior made_up_loft_room # the interior's name key

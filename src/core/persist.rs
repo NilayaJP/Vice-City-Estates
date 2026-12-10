@@ -7,14 +7,19 @@
 
 use std::path::{Path, PathBuf};
 
+use super::catalog::{MAX_SAFE_LIMIT, MAX_STORAGE_SLOTS};
 use super::economy::Loan;
 use super::fnv64;
 use super::market::Market;
 use super::state::{Lease, MonthSummary, Owned, State, Viewing};
+use super::storage::{self, Goods, Stash, MAX_STACK};
 
 /// 1: owned properties and history. 2: adds `lease` and `viewing` lines (a version 1 file loads
-/// as a state without leases and without a viewing).
-pub const VERSION: u32 = 2;
+/// as a state without leases and without a viewing). 3: adds `stash_cash`, `stash_item`,
+/// `custody_cash` and `custody_item` lines (older files load with empty stashes). The version
+/// went up because a version 2 reader refuses lines it does not know: with the new number an
+/// older mod leaves the file alone instead of moving it aside.
+pub const VERSION: u32 = 3;
 const HEADER: &str = "vce-state";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,6 +76,20 @@ pub fn to_text(state: &State) -> String {
     for h in &state.history {
         out.push_str(&format!("history {} {} {}\n", h.month, h.income, h.expense));
     }
+    for s in &state.stashes {
+        if s.goods.cash > 0 {
+            out.push_str(&format!("stash_cash {} {}\n", s.id, s.goods.cash));
+        }
+        for (item, n) in &s.goods.items {
+            out.push_str(&format!("stash_item {} {item} {n}\n", s.id));
+        }
+    }
+    if state.custody.cash > 0 {
+        out.push_str(&format!("custody_cash {}\n", state.custody.cash));
+    }
+    for (item, n) in &state.custody.items {
+        out.push_str(&format!("custody_item {item} {n}\n"));
+    }
     let sum = fnv64(out.as_bytes());
     out.push_str(&format!("checksum {sum:016x}\n"));
     out
@@ -109,8 +128,11 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
         leases: Vec::new(),
         viewing: None,
         history: Vec::new(),
+        stashes: Vec::new(),
+        custody: Goods::default(),
     };
     let mut have_seed = false;
+    let mut custody_cash_seen = false;
     for (n, line) in lines.enumerate() {
         let line_no = n + 2;
         let bad = |why| LoadError::Bad { line: line_no, why };
@@ -182,6 +204,50 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
                 income: num(income)?,
                 expense: num(expense)?,
             }),
+            ["stash_cash", id, cash] => {
+                let cash = num(cash)?;
+                if !(1..=MAX_SAFE_LIMIT).contains(&cash) {
+                    return Err(bad("bad stash cash"));
+                }
+                let goods = stash_for(&mut state, id).ok_or_else(|| bad("too many stashes"))?;
+                if goods.cash != 0 {
+                    return Err(bad("stash cash twice"));
+                }
+                goods.cash = cash;
+            }
+            ["stash_item", id, item, count] => {
+                let count = count_in(count, MAX_STACK).ok_or_else(|| bad("bad stash count"))?;
+                if !storage::valid_item(item) {
+                    return Err(bad("bad item id"));
+                }
+                let goods = stash_for(&mut state, id).ok_or_else(|| bad("too many stashes"))?;
+                if goods.count(item) > 0 {
+                    return Err(bad("stash item twice"));
+                }
+                if goods.slots_used() >= MAX_STORAGE_SLOTS {
+                    return Err(bad("too many stash items"));
+                }
+                goods.items.push(((*item).to_string(), count));
+            }
+            ["custody_cash", cash] => {
+                let cash = num(cash)?;
+                if !(1..=storage::MAX_CUSTODY_CASH).contains(&cash) || custody_cash_seen {
+                    return Err(bad("bad custody cash"));
+                }
+                custody_cash_seen = true;
+                state.custody.cash = cash;
+            }
+            ["custody_item", item, count] => {
+                let count = count_in(count, storage::MAX_CUSTODY_COUNT)
+                    .ok_or_else(|| bad("bad custody count"))?;
+                if !storage::valid_item(item) || state.custody.count(item) > 0 {
+                    return Err(bad("bad custody item"));
+                }
+                if state.custody.items.len() >= storage::MAX_CUSTODY_ENTRIES {
+                    return Err(bad("too many custody items"));
+                }
+                state.custody.items.push(((*item).to_string(), count));
+            }
             _ => return Err(bad("unknown line")),
         }
     }
@@ -192,6 +258,27 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
         });
     }
     Ok(state)
+}
+
+/// A whole number from 1 to `max`.
+fn count_in(text: &str, max: u32) -> Option<u32> {
+    text.parse::<u32>().ok().filter(|n| (1..=max).contains(n))
+}
+
+/// The stash of `id` while loading (made if missing); `None` past [`storage::MAX_STASHES`].
+fn stash_for<'a>(state: &'a mut State, id: &str) -> Option<&'a mut Goods> {
+    let at = match state.stashes.iter().position(|s| s.id == id) {
+        Some(at) => at,
+        None if state.stashes.len() >= storage::MAX_STASHES => return None,
+        None => {
+            state.stashes.push(Stash {
+                id: id.to_string(),
+                goods: Goods::default(),
+            });
+            state.stashes.len() - 1
+        }
+    };
+    Some(&mut state.stashes[at].goods)
 }
 
 fn side_file(path: &Path, suffix: &str) -> PathBuf {
@@ -319,7 +406,7 @@ mod tests {
         let s = sample();
         let text = to_text(&s);
         assert!(
-            text.starts_with("vce-state 2\n")
+            text.starts_with("vce-state 3\n")
                 && text.lines().last().unwrap().starts_with("checksum ")
         );
         assert_eq!(from_text(&text).unwrap(), s);
@@ -379,6 +466,118 @@ mod tests {
     }
 
     #[test]
+    fn a_version_2_file_still_loads_with_empty_stashes() {
+        let v2 = signed(
+            "vce-state 2\nseed 7\nlast_month 24300\n\
+             owned loft_01 24290 350000 800 1 0 0 - -\nlease villa_07 24300 9000 18000 0\n",
+        );
+        let s = from_text(&v2).unwrap();
+        assert_eq!((s.owned.len(), s.leases.len()), (1, 1));
+        assert!(s.stashes.is_empty() && s.custody.is_empty());
+    }
+
+    fn with_goods() -> State {
+        let mut s = sample();
+        s.with_stash("loft_01", |g| {
+            g.cash = 2_500;
+            g.items.push(("item_b".into(), 999));
+            g.items.push(("item_a".into(), 1));
+        });
+        s.with_stash("bungalow_03", |g| g.items.push(("item_c".into(), 3)));
+        s.custody = Goods {
+            cash: 40,
+            items: vec![("item_d".into(), 5_000)],
+        };
+        s
+    }
+
+    #[test]
+    fn stashes_and_custody_survive_a_round_trip() {
+        let s = with_goods();
+        let text = to_text(&s);
+        assert!(text.contains("\nstash_cash loft_01 2500\n"), "{text}");
+        assert!(text.contains("\nstash_item loft_01 item_b 999\n"), "{text}");
+        assert!(text.contains("\ncustody_item item_d 5000\n"), "{text}");
+        assert_eq!(from_text(&text).unwrap(), s, "order and values kept");
+        let plain = to_text(&sample());
+        assert!(!plain.contains("stash") && !plain.contains("custody"));
+    }
+
+    #[test]
+    fn bad_stash_and_custody_lines_are_load_errors_never_panics() {
+        let many_items: String = (0..=MAX_STORAGE_SLOTS)
+            .map(|i| format!("stash_item p i{i} 1\n"))
+            .collect();
+        let many_stashes: String = (0..=storage::MAX_STASHES)
+            .map(|i| format!("stash_cash p{i} 1\n"))
+            .collect();
+        for lines in [
+            "stash_item p a 0".to_string(),
+            format!("stash_item p a {}", MAX_STACK + 1),
+            "stash_item p a 4294967296".to_string(),
+            "stash_item p a -1".to_string(),
+            "stash_item p a x".to_string(),
+            "stash_item p a,b 1".to_string(),
+            "stash_item p a".to_string(),
+            "stash_item p a 1\nstash_item p a 1".to_string(),
+            "stash_cash p 0".to_string(),
+            "stash_cash p -5".to_string(),
+            format!("stash_cash p {}", MAX_SAFE_LIMIT + 1),
+            "stash_cash p 99999999999999999999".to_string(),
+            "stash_cash p 5\nstash_cash p 6".to_string(),
+            "custody_cash 0".to_string(),
+            format!("custody_cash {}", storage::MAX_CUSTODY_CASH + 1),
+            "custody_cash 5\ncustody_cash 5".to_string(),
+            "custody_item a 0".to_string(),
+            format!("custody_item a {}", storage::MAX_CUSTODY_COUNT + 1),
+            "custody_item a:b 1".to_string(),
+            "custody_item a 1\ncustody_item a 2".to_string(),
+            many_items.trim_end().to_string(),
+            many_stashes.trim_end().to_string(),
+        ] {
+            let text = signed(&format!("vce-state 3\nseed 1\n{lines}\n"));
+            assert!(
+                matches!(from_text(&text), Err(LoadError::Bad { .. })),
+                "{}: {:?}",
+                lines.lines().next().unwrap_or(""),
+                from_text(&text).map(|_| ())
+            );
+        }
+        // the limits themselves load
+        let ok = signed(&format!(
+            "vce-state 3\nseed 1\nstash_item p a {MAX_STACK}\nstash_cash p {MAX_SAFE_LIMIT}\ncustody_cash {}\ncustody_item b {}\n",
+            storage::MAX_CUSTODY_CASH,
+            storage::MAX_CUSTODY_COUNT
+        ));
+        assert!(from_text(&ok).is_ok());
+    }
+
+    #[test]
+    fn a_damaged_stash_line_falls_back_to_the_backup_and_never_wipes_a_file() {
+        let d = dir("stash");
+        let path = d.join("estates-state.txt");
+        let good = with_goods();
+        save(&path, &good).unwrap();
+        save(&path, &good).unwrap();
+        let text = to_text(&good);
+        let body = text[..text.rfind("checksum").unwrap()].replace(
+            "stash_item loft_01 item_b 999",
+            "stash_item loft_01 item_b 99999",
+        );
+        let broken = signed(&body);
+        assert!(
+            matches!(from_text(&broken), Err(LoadError::Bad { .. })),
+            "the checksum fits, the line does not"
+        );
+        std::fs::write(&path, &broken).unwrap();
+        match load(&path) {
+            Loaded::FromBackup(s, _) => assert_eq!(s, good),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn bad_viewing_lines_are_dropped_and_the_rest_loads() {
         for line in [
             "viewing boat_05 1 2",
@@ -423,8 +622,8 @@ mod tests {
             Err(LoadError::BadChecksum)
         );
         assert_eq!(
-            from_text(&text.replace("vce-state 2", "vce-state 3")),
-            Err(LoadError::Newer(3))
+            from_text(&text.replace("vce-state 3", "vce-state 4")),
+            Err(LoadError::Newer(4))
         );
         let cut = &text[..text.len() / 2];
         assert!(matches!(
@@ -505,7 +704,7 @@ mod tests {
     fn a_file_from_a_newer_mod_is_left_alone() {
         let d = dir("new");
         let path = d.join("estates-state.txt");
-        let text = to_text(&sample()).replace("vce-state 2", "vce-state 9");
+        let text = to_text(&sample()).replace("vce-state 3", "vce-state 9");
         std::fs::write(&path, &text).unwrap();
         assert_eq!(load(&path), Loaded::TooNew(9));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "untouched");

@@ -1,0 +1,38 @@
+# Vice City Estates: round 2, batch 2 (storage, fast travel)
+
+Status: built by an agent while the owner was away (2026-12-11); every choice marked "agent's call" is reversible and waits for the owner's review. No game data, offsets, interior names, hashes or real coordinates belong in this file (public repository).
+
+## What was built
+
+### Task C: storage at a property
+
+- `src/core/storage.rs`: `Goods` (cash plus `(item id, count)` pairs in the order first stored), `Stash` (the goods of one property), `Capacity` (slots, safe limit), `StorageRefusal`, the checks `check_store_item`, `check_take_item`, `check_store_cash`, `check_take_cash` and the limits (`MAX_STACK` 999, item ids, custody limits).
+- Catalog: `storage SLOTS` is now 0 to 200 (`MAX_STORAGE_SLOTS`) and defaults to the price tier (cheap 4, mid 12, expensive 30); new key `safe LIMIT`, 0 to 100,000,000, default by tier (10,000, 100,000, 1,000,000). `0` means no stash or no safe. `catalog::price_tier()` uses the same bounds as the rest level.
+- `State` gained `stashes` (only non-empty ones are kept) and `custody`; `holds`, `stash`, `with_stash`, `stash_capacity`, `sweep_to_custody`.
+- New `Host` methods: `item_count`, `take_item`, `give_item`, and `carried_items` (default: empty list). `FakeHost` has an inventory, `refuse_take`, `refuse_give` and a `carry_limit` per item.
+- `Controller::store_item`, `take_item`, `store_cash(Option<i64>)`, `take_cash(Option<i64>)` (`None` = all), `claim_custody`, `storage_here`. The order is always: check, the game takes/charges or gives/credits, then the stash records it. A refused game call leaves state, inventory and money unchanged and says "nothing changed".
+- Storage is only at a home from `home_here` (owned or leased, not in a pending forced sale), never during a viewing, and only with `storage_enabled` (new option, default on).
+- Custody: whenever a property is no longer held (sale, end of lease, eviction, forced sale) its stash moves into the custody list at the end of the action or tick, with the message "kept in custody". The player claims it at any held home ("Claim goods in custody" on the main page). Each item kind and the cash leave custody only when the game took them; the rest stays, with a "Still in custody" message.
+- Burglary is unchanged: it charges wallet cash through the host and never touches the safe (tested).
+- Menu: "Storage" on the main page (at a held home), pages `Storage` (slots used/total, safe cash/limit), `Deposit` ($100, $1,000, $10,000, all cash, then every item the host lists) and `Withdraw` (fixed amounts up to the safe's cash, all cash, then every stored item). The pages stay open after a move.
+- Save file version 3: `stash_cash ID CASH`, `stash_item ID ITEM COUNT`, `custody_cash CASH`, `custody_item ITEM COUNT`. Version 1 and 2 files load with empty stashes.
+
+## Defaults and choices
+
+- Agent's call: the save version went from 2 to 3 because a version 2 reader refuses unknown lines; with the new number an older mod leaves the file alone (TooNew) instead of moving it aside.
+- Agent's call: a malformed stash or custody line (bad number, count 0 or above the limit, bad item id, duplicate, too many entries) is a load error like a bad lease line, so the loader falls back to the backup or moves the file aside; it never panics and never deletes it. Dropping the line silently would lose goods.
+- Agent's call: item ids are 1 to 64 characters of letters, digits, `_`, `-` and `.`, so they fit a save line; anything else is refused (`BadItem`).
+- Agent's call: the older `storage` range (0 to 1000) is now 0 to 200; a catalog with a larger value drops that block, like any other out-of-range key. A missing `storage` key used to mean 0 slots; now it means the tier default.
+- Agent's call: the existing `storage_extension` upgrade still adds 40 slots for an owner, capped at 200 in total, and adds nothing to a house with `storage 0`.
+- Agent's call: the stash belongs to the property, not to the way it is held; a lease and a purchase of the same house would see the same stash (only one can exist at a time).
+- Agent's call: a stash with more items than a lowered capacity keeps them; it only refuses new kinds, and items can still be taken out.
+- Agent's call: "deposit all cash" puts in as much as the player has (`available_money`) and the safe still takes. A deposit of an item from the menu offers the whole carried stack, limited to what the slot still takes.
+- Agent's call: claiming custody works also with `storage_enabled = off` (the goods are the player's) but not while viewing, and only at a held home. Custody gives each item kind whole (all of one kind or none).
+- Agent's call: custody limits are 10,000 item kinds, 1,000,000 of one item and $1,000,000,000,000 cash; a stash that would break them stays where it is (not lost) and is tried again on the next tick. The save file accepts at most 1,000 stashes.
+- Agent's call: every storage move also asks the game to save (like a money change), so the player's inventory and the stash cannot drift apart after a crash.
+
+## Open points
+
+- The game side must still map item ids to the game's inventory and implement `item_count`, `take_item`, `give_item` and `carried_items`.
+- Whether weapons, ammunition or special items may be stored at all is a game-side decision (the host can refuse them in `take_item`).
+- A catalog with more than 1,000 properties that all have stashes would write a save file this version cannot read back; raise `MAX_STASHES` if the catalog ever grows that large.

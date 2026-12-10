@@ -3,6 +3,7 @@
 use super::rest::RestRefusal;
 use super::skip::SkipRefusal;
 use super::state::Refusal;
+use super::storage::StorageRefusal;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lang {
@@ -118,6 +119,35 @@ pub enum Msg {
     RestRefused(RestRefusal),
     /// The clock moved but the game could not give the recovery effect.
     RestNoEffect,
+    StorageRefused(StorageRefusal),
+    ItemStored {
+        item: String,
+        count: u32,
+    },
+    ItemTaken {
+        item: String,
+        count: u32,
+    },
+    CashStored {
+        amount: i64,
+    },
+    CashTaken {
+        amount: i64,
+    },
+    /// The goods stored at a home the player no longer holds went into custody.
+    GoodsInCustody {
+        name: String,
+    },
+    /// Handed over from custody: this many kinds of item and this much cash.
+    CustodyClaimed {
+        kinds: u32,
+        cash: i64,
+    },
+    /// The game did not take everything; this stays in custody.
+    CustodyLeft {
+        kinds: u32,
+        cash: i64,
+    },
     Saved,
     SaveFailed,
     NotAtAProperty,
@@ -217,6 +247,23 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
         Msg::RestNoEffect => pick(
             "Time passed, but resting had no effect right now.".into(),
             "Die Zeit ist vergangen, aber das Ausruhen hat gerade nichts bewirkt.".into(),
+        ),
+        Msg::StorageRefused(r) => storage_refusal(de, r),
+        Msg::ItemStored { item, count } => pick(format!("Stored: {count} x {item}."), format!("Eingelagert: {count} x {item}.")),
+        Msg::ItemTaken { item, count } => pick(format!("Taken: {count} x {item}."), format!("Entnommen: {count} x {item}.")),
+        Msg::CashStored { amount } => pick(format!("{} put in the safe.", money(*amount)), format!("{} in den Tresor gelegt.", money(*amount))),
+        Msg::CashTaken { amount } => pick(format!("{} taken from the safe.", money(*amount)), format!("{} aus dem Tresor genommen.", money(*amount))),
+        Msg::GoodsInCustody { name } => pick(
+            format!("The goods stored at {name} are kept in custody. Claim them at any of your homes."),
+            format!("Die in {name} gelagerten Sachen werden verwahrt. Hol sie in einem deiner Zuhause ab."),
+        ),
+        Msg::CustodyClaimed { kinds, cash } => pick(
+            format!("Claimed from custody: {kinds} kind(s) of item and {}.", money(*cash)),
+            format!("Aus der Verwahrung abgeholt: {kinds} Sorte(n) Gegenstände und {}.", money(*cash)),
+        ),
+        Msg::CustodyLeft { kinds, cash } => pick(
+            format!("Still in custody (the game could not take it now): {kinds} kind(s) of item and {}.", money(*cash)),
+            format!("Noch in Verwahrung (das Spiel konnte es gerade nicht annehmen): {kinds} Sorte(n) Gegenstände und {}.", money(*cash)),
         ),
         Msg::Saved => pick("Game saved.".into(), "Spiel gespeichert.".into()),
         Msg::SaveFailed => pick("Saving was not possible right now.".into(), "Speichern war gerade nicht möglich.".into()),
@@ -359,6 +406,69 @@ fn rest_refusal(de: bool, r: &RestRefusal) -> String {
     }
 }
 
+fn storage_refusal(de: bool, r: &StorageRefusal) -> String {
+    let pick = |en: String, d: String| if de { d } else { en };
+    match r {
+        StorageRefusal::Off => pick(
+            "Storage is switched off in the options.".into(),
+            "Lagern ist in den Optionen ausgeschaltet.".into(),
+        ),
+        StorageRefusal::Viewing => pick(
+            "Not during a viewing.".into(),
+            "Nicht während einer Besichtigung.".into(),
+        ),
+        StorageRefusal::NotAtHome => pick(
+            "You can only use storage at a home you own or rent.".into(),
+            "Lagern geht nur in einem Zuhause, das dir gehört oder das du mietest.".into(),
+        ),
+        StorageRefusal::NoStorage => pick(
+            "This home has no room for that.".into(),
+            "Dieses Zuhause hat dafür keinen Platz.".into(),
+        ),
+        StorageRefusal::BadItem => pick(
+            "That item cannot be stored.".into(),
+            "Dieser Gegenstand kann nicht eingelagert werden.".into(),
+        ),
+        StorageRefusal::Nothing => pick("Nothing to move.".into(), "Nichts zu bewegen.".into()),
+        StorageRefusal::NotCarried { have } => pick(
+            format!("You only carry {have}."),
+            format!("Du trägst nur {have} bei dir."),
+        ),
+        StorageRefusal::SlotsFull { slots } => pick(
+            format!("All {slots} storage slots are taken."),
+            format!("Alle {slots} Lagerplätze sind belegt."),
+        ),
+        StorageRefusal::StackFull { room } => pick(
+            format!("That slot has room for {room} more."),
+            format!("In diesen Platz passen nur noch {room}."),
+        ),
+        StorageRefusal::SafeFull { room } => pick(
+            format!("The safe has room for {} more.", money(*room)),
+            format!("In den Tresor passen nur noch {}.", money(*room)),
+        ),
+        StorageRefusal::NotStored { have } => pick(
+            format!("Only {have} stored here."),
+            format!("Hier sind nur {have} eingelagert."),
+        ),
+        StorageRefusal::NotEnoughInSafe { have } => pick(
+            format!("The safe holds only {}.", money(*have)),
+            format!("Im Tresor sind nur {}.", money(*have)),
+        ),
+        StorageRefusal::NotEnoughMoney { have } => pick(
+            format!("You only have {}.", money(*have)),
+            format!("Du hast nur {}.", money(*have)),
+        ),
+        StorageRefusal::GameRefused => pick(
+            "The game did not move it right now; nothing changed.".into(),
+            "Das Spiel hat es gerade nicht bewegt; nichts hat sich geändert.".into(),
+        ),
+        StorageRefusal::NothingInCustody => pick(
+            "Nothing is waiting in custody.".into(),
+            "In der Verwahrung liegt nichts.".into(),
+        ),
+    }
+}
+
 fn skip_refusal(de: bool, r: &SkipRefusal) -> String {
     let pick = |en: String, d: String| if de { d } else { en };
     match r {
@@ -482,6 +592,19 @@ mod tests {
             Msg::RestRefused(RestRefusal::BadTarget),
             Msg::RestRefused(RestRefusal::GameRefused),
             Msg::RestNoEffect,
+            Msg::ItemStored {
+                item: "x".into(),
+                count: 2,
+            },
+            Msg::ItemTaken {
+                item: "x".into(),
+                count: 2,
+            },
+            Msg::CashStored { amount: 100 },
+            Msg::CashTaken { amount: 100 },
+            Msg::GoodsInCustody { name: "A".into() },
+            Msg::CustodyClaimed { kinds: 1, cash: 5 },
+            Msg::CustodyLeft { kinds: 1, cash: 0 },
             Msg::Saved,
             Msg::SaveFailed,
             Msg::NotAtAProperty,
@@ -545,6 +668,27 @@ mod tests {
             SkipRefusal::BadTime,
         ] {
             assert!(!skip_refusal(false, &r).is_empty() && !skip_refusal(true, &r).is_empty());
+        }
+        use StorageRefusal as S;
+        for r in [
+            S::Off,
+            S::Viewing,
+            S::NotAtHome,
+            S::NoStorage,
+            S::BadItem,
+            S::Nothing,
+            S::NotCarried { have: 1 },
+            S::SlotsFull { slots: 4 },
+            S::StackFull { room: 3 },
+            S::SafeFull { room: 50 },
+            S::NotStored { have: 2 },
+            S::NotEnoughInSafe { have: 9 },
+            S::NotEnoughMoney { have: 9 },
+            S::GameRefused,
+            S::NothingInCustody,
+        ] {
+            let (en, de) = (storage_refusal(false, &r), storage_refusal(true, &r));
+            assert!(!en.is_empty() && !de.is_empty() && en != de, "{r:?}");
         }
         assert_eq!(Lang::parse("Deutsch"), Some(Lang::De));
         assert_eq!(Lang::parse("fr"), None);

@@ -20,6 +20,7 @@ pub mod persist;
 pub mod rest;
 pub mod skip;
 pub mod state;
+pub mod storage;
 pub mod text;
 
 /// A small deterministic random number generator (xorshift64*), so market moves and events

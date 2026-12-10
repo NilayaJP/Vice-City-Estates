@@ -18,6 +18,7 @@ use super::state::{
     BillKind, Payment, Purchase, Refusal, Rental, Sale, Settled, State, Viewing, Work, WorkKind,
     MAX_CATCH_UP,
 };
+use super::storage::{self, StorageRefusal};
 use super::text::Msg;
 
 /// What the game side offers.
@@ -60,6 +61,17 @@ pub trait Host {
     fn calm(&self) -> bool;
     /// Gives the recovery effect of a rest, level 1 to 3; `false` if that is not possible.
     fn apply_rest(&mut self, level: u8) -> bool;
+    /// How many of the item (an opaque id the game side maps) the player carries.
+    fn item_count(&self, id: &str) -> u32;
+    /// Takes `count` of the item from the player; `false` if the game did not do it.
+    fn take_item(&mut self, id: &str, count: u32) -> bool;
+    /// Gives `count` of the item to the player; `false` if the game did not (a full inventory).
+    fn give_item(&mut self, id: &str, count: u32) -> bool;
+    /// What the player carries that could be stored, as (item id, count). Empty while the game
+    /// side cannot list the inventory.
+    fn carried_items(&self) -> Vec<(String, u32)> {
+        Vec::new()
+    }
 }
 
 /// How close the player must be to a property's entrance to use it.
@@ -264,6 +276,7 @@ impl Controller {
                 net: sale.net,
             },
         );
+        self.sweep_to_custody(host);
         self.after_money_change(host);
         Ok(())
     }
@@ -433,6 +446,7 @@ impl Controller {
                 refund: end.refund,
             },
         );
+        self.sweep_to_custody(host);
         self.after_money_change(host);
         Ok(())
     }
@@ -708,6 +722,217 @@ impl Controller {
         ok
     }
 
+    /// Moves the stashes of homes the player no longer holds into custody and says so. Returns
+    /// true if anything moved.
+    fn sweep_to_custody(&mut self, host: &mut dyn Host) -> bool {
+        let moved = self.state.sweep_to_custody();
+        for id in &moved {
+            let name = self.name(id);
+            self.say(host, Msg::GoodsInCustody { name });
+        }
+        !moved.is_empty()
+    }
+
+    /// The home whose stash the player may use now.
+    fn storage_home(&self, host: &mut dyn Host) -> Result<String, StorageRefusal> {
+        if self.frozen || !self.options.storage_enabled {
+            return Err(StorageRefusal::Off);
+        }
+        if self.state.viewing.is_some() {
+            return Err(StorageRefusal::Viewing);
+        }
+        self.home_here(host).ok_or(StorageRefusal::NotAtHome)
+    }
+
+    /// The home the player is at, with what its stash holds and can hold (for the menu).
+    pub fn storage_here(
+        &self,
+        host: &mut dyn Host,
+    ) -> Result<(String, storage::Goods, storage::Capacity), StorageRefusal> {
+        let id = self.storage_home(host)?;
+        let goods = self.state.stash(&id).cloned().unwrap_or_default();
+        let cap = self.state.stash_capacity(&self.catalog, &id);
+        Ok((id, goods, cap))
+    }
+
+    fn storage_refused<T>(
+        &mut self,
+        host: &mut dyn Host,
+        r: StorageRefusal,
+    ) -> Result<T, StorageRefusal> {
+        self.say(host, Msg::StorageRefused(r.clone()));
+        Err(r)
+    }
+
+    /// Puts `count` of `item` from the player into the stash of the home the player is at: the
+    /// game takes it from the player first; only then the stash records it.
+    pub fn store_item(
+        &mut self,
+        host: &mut dyn Host,
+        item: &str,
+        count: u32,
+    ) -> Result<(), StorageRefusal> {
+        let checked = self.storage_here(host).and_then(|(id, goods, cap)| {
+            storage::check_store_item(&goods, cap, item, count)?;
+            let have = host.item_count(item);
+            if have < count {
+                return Err(StorageRefusal::NotCarried { have });
+            }
+            Ok(id)
+        });
+        let id = match checked {
+            Ok(id) => id,
+            Err(r) => return self.storage_refused(host, r),
+        };
+        if !host.take_item(item, count) {
+            return self.storage_refused(host, StorageRefusal::GameRefused);
+        }
+        self.state
+            .with_stash(&id, |g| storage::commit_store_item(g, item, count));
+        let item = item.to_string();
+        self.say(host, Msg::ItemStored { item, count });
+        self.after_money_change(host);
+        Ok(())
+    }
+
+    /// Gives `count` of `item` from the stash to the player: the game gives it first; only then
+    /// the stash lets it go.
+    pub fn take_item(
+        &mut self,
+        host: &mut dyn Host,
+        item: &str,
+        count: u32,
+    ) -> Result<(), StorageRefusal> {
+        let checked = self.storage_here(host).and_then(|(id, goods, _)| {
+            storage::check_take_item(&goods, item, count)?;
+            Ok(id)
+        });
+        let id = match checked {
+            Ok(id) => id,
+            Err(r) => return self.storage_refused(host, r),
+        };
+        if !host.give_item(item, count) {
+            return self.storage_refused(host, StorageRefusal::GameRefused);
+        }
+        self.state
+            .with_stash(&id, |g| storage::commit_take_item(g, item, count));
+        let item = item.to_string();
+        self.say(host, Msg::ItemTaken { item, count });
+        self.after_money_change(host);
+        Ok(())
+    }
+
+    /// Puts `amount` dollars in the safe (`None`: as much as the player has and the safe takes).
+    /// The game charges the player first. Returns the amount stored.
+    pub fn store_cash(
+        &mut self,
+        host: &mut dyn Host,
+        amount: Option<i64>,
+    ) -> Result<i64, StorageRefusal> {
+        let checked = self.storage_here(host).and_then(|(id, goods, cap)| {
+            let have = host.available_money().max(0);
+            let room = (cap.safe - goods.cash).max(0);
+            let amount = amount.unwrap_or(have.min(room));
+            storage::check_store_cash(&goods, cap, amount)?;
+            if amount > have {
+                return Err(StorageRefusal::NotEnoughMoney { have });
+            }
+            Ok((id, amount))
+        });
+        let (id, amount) = match checked {
+            Ok(x) => x,
+            Err(r) => return self.storage_refused(host, r),
+        };
+        if !host.charge(amount) {
+            return self.storage_refused(host, StorageRefusal::GameRefused);
+        }
+        self.state.with_stash(&id, |g| g.cash += amount);
+        self.say(host, Msg::CashStored { amount });
+        self.after_money_change(host);
+        Ok(amount)
+    }
+
+    /// Takes `amount` dollars out of the safe (`None`: all of it). The game credits the player
+    /// first. Returns the amount taken.
+    pub fn take_cash(
+        &mut self,
+        host: &mut dyn Host,
+        amount: Option<i64>,
+    ) -> Result<i64, StorageRefusal> {
+        let checked = self.storage_here(host).and_then(|(id, goods, _)| {
+            let amount = amount.unwrap_or(goods.cash);
+            storage::check_take_cash(&goods, amount)?;
+            Ok((id, amount))
+        });
+        let (id, amount) = match checked {
+            Ok(x) => x,
+            Err(r) => return self.storage_refused(host, r),
+        };
+        if !host.credit(amount) {
+            return self.storage_refused(host, StorageRefusal::GameRefused);
+        }
+        self.state.with_stash(&id, |g| g.cash -= amount);
+        self.say(host, Msg::CashTaken { amount });
+        self.after_money_change(host);
+        Ok(amount)
+    }
+
+    /// Hands the goods in custody to the player, at any home the player holds (also with
+    /// storage switched off: they are the player's). Each kind of item and the cash leave custody
+    /// only when the game took them; the rest stays for later.
+    pub fn claim_custody(&mut self, host: &mut dyn Host) -> Result<(), StorageRefusal> {
+        let checked = if self.frozen {
+            Err(StorageRefusal::Off)
+        } else if self.state.viewing.is_some() {
+            Err(StorageRefusal::Viewing)
+        } else if self.state.custody.is_empty() {
+            Err(StorageRefusal::NothingInCustody)
+        } else if self.home_here(host).is_none() {
+            Err(StorageRefusal::NotAtHome)
+        } else {
+            Ok(())
+        };
+        if let Err(r) = checked {
+            return self.storage_refused(host, r);
+        }
+        let (mut kinds, mut cash) = (0u32, 0i64);
+        for (item, count) in self.state.custody.items.clone() {
+            if host.give_item(&item, count) {
+                self.state.custody.take_all_of(&item);
+                kinds += 1;
+            }
+        }
+        let held = self.state.custody.cash;
+        if held > 0 && host.credit(held) {
+            self.state.custody.cash = 0;
+            cash = held;
+        }
+        let left = &self.state.custody;
+        let (left_kinds, left_cash) = (left.items.len() as u32, left.cash);
+        if kinds == 0 && cash == 0 {
+            self.say(
+                host,
+                Msg::CustodyLeft {
+                    kinds: left_kinds,
+                    cash: left_cash,
+                },
+            );
+            return self.storage_refused(host, StorageRefusal::GameRefused);
+        }
+        self.say(host, Msg::CustodyClaimed { kinds, cash });
+        if !self.state.custody.is_empty() {
+            self.say(
+                host,
+                Msg::CustodyLeft {
+                    kinds: left_kinds,
+                    cash: left_cash,
+                },
+            );
+        }
+        self.after_money_change(host);
+        Ok(())
+    }
+
     /// Call every now and then (once a second is plenty): lets game time pass in the rules.
     pub fn tick(&mut self, host: &mut dyn Host) {
         if self.frozen {
@@ -774,6 +999,7 @@ impl Controller {
                 self.roll_events(host, month);
             }
         }
+        changed |= self.sweep_to_custody(host);
         if changed {
             self.save_state();
         }
@@ -858,6 +1084,21 @@ pub mod tests {
         pub refuse_rest: bool,
         /// Every rest effect given (level).
         pub rests: Vec<u8>,
+        /// What the player carries: (item id, count).
+        pub inventory: Vec<(String, u32)>,
+        pub refuse_take: bool,
+        pub refuse_give: bool,
+        /// The most of one item the player can carry (a fuller pocket refuses `give_item`).
+        pub carry_limit: u32,
+    }
+
+    impl FakeHost {
+        pub fn carried(&self, item: &str) -> u32 {
+            self.inventory
+                .iter()
+                .find(|(i, _)| i == item)
+                .map_or(0, |(_, n)| *n)
+        }
     }
 
     impl FakeHost {
@@ -875,6 +1116,10 @@ pub mod tests {
                 stuck_clock: false,
                 refuse_rest: false,
                 rests: Vec::new(),
+                inventory: Vec::new(),
+                refuse_take: false,
+                refuse_give: false,
+                carry_limit: 9_999,
                 money: 10_000_000,
                 date: GameDate::new(2026, 5, 10).unwrap(),
                 minutes: 22 * 60,
@@ -1010,6 +1255,35 @@ pub mod tests {
             }
             self.rests.push(level);
             true
+        }
+        fn item_count(&self, id: &str) -> u32 {
+            self.carried(id)
+        }
+        fn take_item(&mut self, id: &str, count: u32) -> bool {
+            if self.refuse_take || self.carried(id) < count {
+                return false;
+            }
+            for (i, n) in self.inventory.iter_mut() {
+                if i == id {
+                    *n -= count;
+                }
+            }
+            self.inventory.retain(|(_, n)| *n > 0);
+            true
+        }
+        fn give_item(&mut self, id: &str, count: u32) -> bool {
+            let total = self.carried(id).checked_add(count);
+            if self.refuse_give || total.is_none_or(|t| t > self.carry_limit) {
+                return false;
+            }
+            match self.inventory.iter_mut().find(|(i, _)| i == id) {
+                Some((_, n)) => *n += count,
+                None => self.inventory.push((id.to_string(), count)),
+            }
+            true
+        }
+        fn carried_items(&self) -> Vec<(String, u32)> {
+            self.inventory.clone()
         }
     }
 
@@ -2024,7 +2298,7 @@ pub mod tests {
         assert!(h.notes[0].contains("damaged"), "{:?}", h.notes);
         assert!(broken.state.owned.is_empty());
         // a newer file freezes the mod and is never overwritten
-        let newer = persist::to_text(&again.state).replace("vce-state 2", "vce-state 9");
+        let newer = persist::to_text(&again.state).replace("vce-state 3", "vce-state 9");
         std::fs::write(&path, &newer).unwrap();
         let mut frozen = controller(Some(path.clone()));
         assert!(frozen.is_frozen());

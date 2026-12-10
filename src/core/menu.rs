@@ -7,6 +7,7 @@ use super::economy;
 use super::parking;
 use super::rest::{self, RestTarget};
 use super::state::Payment;
+use super::storage::{self, Capacity, Goods};
 use super::text::Lang;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +31,12 @@ pub enum Page {
     Viewing(String),
     /// Rest or wait at a home: the presets of [`rest::PRESETS`].
     Rest,
+    /// The stash and safe of the home the player is at.
+    Storage,
+    /// Cash amounts and carried items to put into the stash.
+    Deposit,
+    /// The safe's cash and the stash's items to take out.
+    Withdraw,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +55,12 @@ enum Next {
     EndTenancy(String),
     Sleep,
     Rest(RestTarget),
+    /// `None`: all.
+    StoreCash(Option<i64>),
+    TakeCash(Option<i64>),
+    StoreItem(String, u32),
+    TakeItem(String, u32),
+    ClaimCustody,
     Info,
     Back,
 }
@@ -124,6 +137,85 @@ fn parking_lines(c: &Controller, host: &mut dyn Host, id: &str, l: Lang) -> Vec<
         .collect()
 }
 
+/// The deposit page: fixed cash amounts and "all" (with a safe), then what the player carries.
+fn deposit_lines(
+    items: &mut Vec<(String, Next)>,
+    goods: &Goods,
+    cap: Capacity,
+    host: &mut dyn Host,
+    l: Lang,
+) {
+    if cap.safe > 0 {
+        for amount in storage::CASH_STEPS {
+            let a = dollars(amount);
+            items.push((
+                tr(
+                    l,
+                    &format!("Put {a} in the safe"),
+                    &format!("{a} in den Tresor legen"),
+                ),
+                Next::StoreCash(Some(amount)),
+            ));
+        }
+        items.push((
+            tr(
+                l,
+                "Put all cash in the safe",
+                "Alles Bargeld in den Tresor legen",
+            ),
+            Next::StoreCash(None),
+        ));
+    }
+    let carried = host.carried_items();
+    if carried.is_empty() {
+        items.push((
+            tr(
+                l,
+                "No carried items to list",
+                "Keine mitgeführten Gegenstände aufgelistet",
+            ),
+            Next::Info,
+        ));
+    }
+    for (item, n) in carried {
+        // as much as the slot still takes; a full slot asks for all, so the refusal says why
+        let room = storage::MAX_STACK.saturating_sub(goods.count(&item));
+        let count = if room == 0 { n } else { n.min(room) };
+        items.push((format!("{item} x{n}"), Next::StoreItem(item, count)));
+    }
+}
+
+/// The withdraw page: the safe's cash (fixed amounts and all), then every stored item.
+fn withdraw_lines(items: &mut Vec<(String, Next)>, goods: &Goods, l: Lang) {
+    if goods.cash > 0 {
+        for amount in storage::CASH_STEPS.into_iter().filter(|a| *a <= goods.cash) {
+            let a = dollars(amount);
+            items.push((
+                tr(l, &format!("Take {a}"), &format!("{a} nehmen")),
+                Next::TakeCash(Some(amount)),
+            ));
+        }
+        let all = dollars(goods.cash);
+        items.push((
+            tr(
+                l,
+                &format!("Take all cash ({all})"),
+                &format!("Alles Bargeld nehmen ({all})"),
+            ),
+            Next::TakeCash(None),
+        ));
+    }
+    for (item, n) in &goods.items {
+        items.push((format!("{item} x{n}"), Next::TakeItem(item.clone(), *n)));
+    }
+    if goods.is_empty() {
+        items.push((
+            tr(l, "The stash is empty", "Das Lager ist leer"),
+            Next::Info,
+        ));
+    }
+}
+
 fn dollars(v: i64) -> String {
     let d = v.abs().to_string();
     let mut out = String::new();
@@ -179,6 +271,15 @@ impl Menu {
                     && !(c.state.owned.is_empty() && c.state.leases.is_empty())
                 {
                     items.push((tr(l, "Rest", "Ausruhen"), Next::Go(Page::Rest)));
+                }
+                if c.options.storage_enabled && c.home_here(host).is_some() {
+                    items.push((tr(l, "Storage", "Lager"), Next::Go(Page::Storage)));
+                }
+                if !c.state.custody.is_empty() {
+                    items.push((
+                        tr(l, "Claim goods in custody", "Verwahrte Sachen abholen"),
+                        Next::ClaimCustody,
+                    ));
                 }
                 items.push((
                     tr(
@@ -457,6 +558,50 @@ impl Menu {
                     items.push((tr(l, &en, &de), Next::Rest(t)));
                 }
             }
+            Page::Storage | Page::Deposit | Page::Withdraw => {
+                let page = self.page().clone();
+                title = match page {
+                    Page::Deposit => tr(l, "Deposit", "Einlagern"),
+                    Page::Withdraw => tr(l, "Withdraw", "Entnehmen"),
+                    _ => tr(l, "Storage", "Lager"),
+                };
+                match c.storage_here(host) {
+                    Err(_) => items.push((
+                        tr(
+                            l,
+                            "Only at a home you own or rent",
+                            "Nur in einem Zuhause, das dir gehört oder das du mietest",
+                        ),
+                        Next::Info,
+                    )),
+                    Ok((_, goods, cap)) => match page {
+                        Page::Deposit => deposit_lines(&mut items, &goods, cap, host, l),
+                        Page::Withdraw => withdraw_lines(&mut items, &goods, l),
+                        _ => {
+                            let (used, slots) = (goods.slots_used(), cap.slots);
+                            items.push((
+                                tr(
+                                    l,
+                                    &format!("Slots used {used} of {slots}"),
+                                    &format!("Lagerplätze belegt {used} von {slots}"),
+                                ),
+                                Next::Info,
+                            ));
+                            let (cash, safe) = (dollars(goods.cash), dollars(cap.safe));
+                            items.push((
+                                tr(
+                                    l,
+                                    &format!("Safe {cash} of {safe}"),
+                                    &format!("Tresor {cash} von {safe}"),
+                                ),
+                                Next::Info,
+                            ));
+                            items.push((tr(l, "Deposit", "Einlagern"), Next::Go(Page::Deposit)));
+                            items.push((tr(l, "Withdraw", "Entnehmen"), Next::Go(Page::Withdraw)));
+                        }
+                    },
+                }
+            }
             Page::Statement => {
                 title = tr(l, "Statement", "Finanzübersicht");
                 for m in c.state.history.iter().rev().take(6) {
@@ -611,6 +756,22 @@ impl Menu {
                     if c.rest(host, t).is_ok() {
                         self.back();
                     }
+                }
+                // the storage pages stay open after a move, to move more
+                Next::StoreCash(a) => {
+                    let _ = c.store_cash(host, a);
+                }
+                Next::TakeCash(a) => {
+                    let _ = c.take_cash(host, a);
+                }
+                Next::StoreItem(item, n) => {
+                    let _ = c.store_item(host, &item, n);
+                }
+                Next::TakeItem(item, n) => {
+                    let _ = c.take_item(host, &item, n);
+                }
+                Next::ClaimCustody => {
+                    let _ = c.claim_custody(host);
                 }
             },
         }
@@ -881,6 +1042,90 @@ mod tests {
         m.press(Key::Back, &mut c, &mut h);
         let s = texts(&m.screen(&c, &mut h)).join("|");
         assert!(!s.contains("Ausruhen"), "switched off: {s}");
+    }
+
+    #[test]
+    fn storage_pages_deposit_and_withdraw_at_home() {
+        let (mut c, mut h, mut m) = (controller(None), FakeHost::new(), Menu::default());
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(!s.contains("Storage") && !s.contains("custody"), "{s}");
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        h.position = c.property("loft_01").unwrap().entrance;
+        h.inventory = vec![("item_a".into(), 5)];
+        select(&mut m, &mut c, &mut h, "Storage");
+        assert_eq!(
+            texts(&m.screen(&c, &mut h)),
+            vec![
+                "Slots used 0 of 20",
+                "Safe $0 of $10,000",
+                "Deposit",
+                "Withdraw",
+                "Back"
+            ]
+        );
+        select(&mut m, &mut c, &mut h, "Deposit");
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(
+            s.contains("Put $100 in the safe|Put $1,000 in the safe|Put $10,000 in the safe|Put all cash in the safe|item_a x5"),
+            "{s}"
+        );
+        select(&mut m, &mut c, &mut h, "Put $1,000");
+        select(&mut m, &mut c, &mut h, "item_a x5");
+        assert_eq!(m.page(), &Page::Deposit, "stays to move more");
+        assert_eq!(h.carried("item_a"), 0);
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(s.contains("No carried items to list"), "{s}");
+        m.press(Key::Back, &mut c, &mut h);
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(
+            s.contains("Slots used 1 of 20") && s.contains("Safe $1,000 of $10,000"),
+            "{s}"
+        );
+        select(&mut m, &mut c, &mut h, "Withdraw");
+        assert_eq!(
+            texts(&m.screen(&c, &mut h)),
+            vec![
+                "Take $100",
+                "Take $1,000",
+                "Take all cash ($1,000)",
+                "item_a x5",
+                "Back"
+            ]
+        );
+        select(&mut m, &mut c, &mut h, "item_a x5");
+        select(&mut m, &mut c, &mut h, "Take all cash");
+        assert_eq!(h.carried("item_a"), 5);
+        assert_eq!(
+            texts(&m.screen(&c, &mut h)),
+            vec!["The stash is empty", "Back"]
+        );
+        c.options.language = Lang::De;
+        assert_eq!(m.screen(&c, &mut h).title, "Entnehmen");
+        h.position = [5000.0, 5000.0, 0.0];
+        assert!(texts(&m.screen(&c, &mut h))[0].starts_with("Nur in einem Zuhause"));
+    }
+
+    #[test]
+    fn goods_in_custody_are_claimed_from_the_main_page() {
+        let (mut c, mut h, mut m) = (controller(None), FakeHost::new(), Menu::default());
+        c.buy(&mut h, "loft_01", Payment::Cash).unwrap();
+        h.position = c.property("loft_01").unwrap().entrance;
+        h.inventory = vec![("item_a".into(), 2)];
+        c.store_item(&mut h, "item_a", 2).unwrap();
+        c.sell(&mut h, "loft_01").unwrap();
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(
+            s.contains("Claim goods in custody") && !s.contains("Storage"),
+            "{s}"
+        );
+        select(&mut m, &mut c, &mut h, "Claim goods in custody");
+        assert!(h.notes.last().unwrap().contains("own or rent"));
+        c.rent(&mut h, "fixer_09").unwrap();
+        h.position = c.property("fixer_09").unwrap().entrance;
+        select(&mut m, &mut c, &mut h, "Claim goods in custody");
+        assert_eq!(h.carried("item_a"), 2);
+        let s = texts(&m.screen(&c, &mut h)).join("|");
+        assert!(!s.contains("custody") && s.contains("Storage"), "{s}");
     }
 
     #[test]

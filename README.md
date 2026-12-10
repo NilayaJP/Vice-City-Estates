@@ -15,7 +15,9 @@ Status: **early development.** The game-independent logic of the first round (vi
 - **Catalog and checker** (round 2). Only houses checked as usable on a supervised visit are offered; the rest say why not. `cargo run --example catalog_check -- FILE` checks a catalog; the format is in [`docs/catalog-format.md`](docs/catalog-format.md).
 - **Rest and wait** (round 2). At a home you own or rent: until morning, noon, evening or night, or 1, 3 or 6 hours (12 at most), with a recovery effect that grows with the house. Bills of a month end it crosses are charged once, as usual.
 
-Later rounds: save, fast travel, furnishing, storage, phone app.
+- **Storage** (round 2). Every home you own or rent has a stash for items (slots by price, 999 per slot) and a safe for cash. Goods of a home you lose or give up are kept in custody until you claim them at any of your homes. Burglars only take the cash you carry.
+
+Later rounds: save, fast travel, furnishing, phone app.
 
 Design and plan: [`docs/superpowers/specs/2026-12-10-first-round-design.md`](docs/superpowers/specs/2026-12-10-first-round-design.md), [`docs/superpowers/plans/2026-12-10-first-round-logic.md`](docs/superpowers/plans/2026-12-10-first-round-logic.md). The long-term design document is in [`docs/Designdokument-de.md`](docs/Designdokument-de.md) (German).
 

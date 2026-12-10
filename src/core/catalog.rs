@@ -12,7 +12,8 @@
 //! price 1250000
 //! condition 700             # 0 to 1000 (per mille)
 //! garage 4
-//! storage 60
+//! storage 60                # stash item slots, 0 to 200 (default: by price tier, 0: none)
+//! safe 100000               # cash the safe holds, 0 to 100000000 (default: by price tier)
 //! features pool alarm_basic
 //! entrance 100.0 200.0 5.0  # where the player buys and enters
 //! interior some_interior    # the game interior behind the door (without one: not offered)
@@ -81,7 +82,10 @@ pub struct Property {
     /// 0 to 1000.
     pub condition: u32,
     pub garage_slots: u32,
+    /// Item slots of the stash: the `storage` key, else by price tier (0: no storage).
     pub storage_slots: u32,
+    /// The most cash the safe holds: the `safe` key, else by price tier (0: no safe).
+    pub safe_limit: i64,
     pub features: Vec<String>,
     pub entrance: [f32; 3],
     pub interior: Option<String>,
@@ -104,6 +108,24 @@ pub struct Property {
 pub const REST_CHEAP_BELOW: i64 = 500_000;
 /// Below this base price (and not cheap) a house rests at level 2; from here on level 3.
 pub const REST_MID_BELOW: i64 = 3_000_000;
+
+/// Stash item slots by price tier (cheap, mid, expensive), when the catalog sets none.
+pub const STORAGE_BY_TIER: [u32; 3] = [4, 12, 30];
+/// Safe limits by price tier (cheap, mid, expensive), when the catalog sets none.
+pub const SAFE_BY_TIER: [i64; 3] = [10_000, 100_000, 1_000_000];
+/// The most stash slots a property can have (the `storage` key and upgrades together).
+pub const MAX_STORAGE_SLOTS: u32 = 200;
+/// The largest safe limit the `safe` key may set.
+pub const MAX_SAFE_LIMIT: i64 = 100_000_000;
+
+/// 0 (cheap), 1 (mid) or 2 (expensive), from the base price; the same bounds as the rest level.
+pub fn price_tier(base_price: i64) -> usize {
+    match base_price {
+        p if p < REST_CHEAP_BELOW => 0,
+        p if p < REST_MID_BELOW => 1,
+        _ => 2,
+    }
+}
 
 impl Property {
     pub fn has(&self, feature: &str) -> bool {
@@ -493,7 +515,8 @@ struct Draft {
     price: Option<i64>,
     condition: Option<u32>,
     garage: u32,
-    storage: u32,
+    storage: Option<u32>,
+    safe: Option<i64>,
     features: Vec<String>,
     entrance: Option<[f32; 3]>,
     interior: Option<String>,
@@ -621,12 +644,21 @@ impl Draft {
                 })?
             }
             "storage" => {
-                self.storage = num(value).and_then(|v| {
+                self.storage = Some(num(value).and_then(|v| {
                     u32::try_from(v)
                         .ok()
-                        .filter(|v| *v <= MAX_SLOTS)
-                        .ok_or_else(|| format!("storage is 0 to {MAX_SLOTS}"))
-                })?
+                        .filter(|v| *v <= MAX_STORAGE_SLOTS)
+                        .ok_or_else(|| format!("storage is 0 to {MAX_STORAGE_SLOTS}"))
+                })?)
+            }
+            "safe" => {
+                self.safe = Some(num(value).and_then(|v| {
+                    if (0..=MAX_SAFE_LIMIT).contains(&v) {
+                        Ok(v)
+                    } else {
+                        Err(format!("safe is 0 to {MAX_SAFE_LIMIT}"))
+                    }
+                })?)
             }
             "features" => {
                 self.features = value
@@ -671,14 +703,19 @@ impl Draft {
             return Err(format!("property {id} has a bad line and is skipped"));
         }
         let need = |what: &str| format!("property {id} has no {what}");
+        let kind = self.kind.ok_or_else(|| need("type"))?;
+        let district = self.district.ok_or_else(|| need("district"))?;
+        let base_price = self.price.ok_or_else(|| need("price"))?;
+        let tier = price_tier(base_price);
         Ok(Property {
             name: self.name.clone().unwrap_or_else(|| id.clone()),
-            kind: self.kind.ok_or_else(|| need("type"))?,
-            district: self.district.ok_or_else(|| need("district"))?,
-            base_price: self.price.ok_or_else(|| need("price"))?,
+            kind,
+            district,
+            base_price,
             condition: self.condition.unwrap_or(800),
             garage_slots: self.garage,
-            storage_slots: self.storage,
+            storage_slots: self.storage.unwrap_or(STORAGE_BY_TIER[tier]),
+            safe_limit: self.safe.unwrap_or(SAFE_BY_TIER[tier]),
             features: self.features,
             entrance: self.entrance.ok_or_else(|| need("entrance"))?,
             interior: self.interior,
@@ -1018,13 +1055,38 @@ stray 5
     }
 
     #[test]
+    fn storage_slots_and_the_safe_follow_the_price_unless_set() {
+        let at = |price: i64, extra: &str| {
+            parse(&format!(
+                "property p\ntype villa\ndistrict d\nprice {price}\nentrance 1 2 3\n{extra}end\n"
+            ))
+            .0
+            .get("p")
+            .map(|p| (p.storage_slots, p.safe_limit))
+        };
+        assert_eq!(at(REST_CHEAP_BELOW - 1, ""), Some((4, 10_000)));
+        assert_eq!(at(REST_CHEAP_BELOW, ""), Some((12, 100_000)));
+        assert_eq!(at(REST_MID_BELOW, ""), Some((30, 1_000_000)));
+        assert_eq!(at(10, "storage 0\nsafe 0\n"), Some((0, 0)), "0 is none");
+        assert_eq!(
+            at(10, "storage 200\nsafe 100000000\n"),
+            Some((200, 100_000_000))
+        );
+        for bad in ["storage 201", "storage -1", "safe x", "safe 1.5", "storage"] {
+            assert_eq!(at(10, &format!("{bad}\n")), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn huge_numbers_are_refused_with_their_line() {
         let max = i64::MAX;
         for bad in [
             format!("price {max}"),
             format!("price {}", MAX_PRICE + 1),
             format!("garage {}", MAX_SLOTS + 1),
-            format!("storage {}", MAX_SLOTS + 1),
+            format!("storage {}", MAX_STORAGE_SLOTS + 1),
+            format!("safe {}", MAX_SAFE_LIMIT + 1),
+            "safe -1".to_string(),
             format!("zone outdoor 0 0 0 5 {}", MAX_CAPACITY + 1),
             "zone outdoor 0 0 0 1001 1".to_string(),
             "zone outdoor 0 0 1e30 5 1".to_string(),
@@ -1037,7 +1099,7 @@ stray 5
             assert!(p.iter().any(|x| x.line == 6), "{bad}: {p:?}");
         }
         let ok = format!(
-            "price {MAX_PRICE}\ngarage {MAX_SLOTS}\nstorage {MAX_SLOTS}\nzone garage 100000 -100000 0 1000 {MAX_CAPACITY}\n"
+            "price {MAX_PRICE}\ngarage {MAX_SLOTS}\nstorage {MAX_STORAGE_SLOTS}\nsafe {MAX_SAFE_LIMIT}\nzone garage 100000 -100000 0 1000 {MAX_CAPACITY}\n"
         );
         assert!(one(&ok).is_ok(), "the limits themselves are fine");
     }

@@ -11,6 +11,7 @@ use super::catalog::{self, Catalog, Property};
 use super::economy::{self, Loan, RunningCosts};
 use super::market::Market;
 use super::options::Options;
+use super::storage::{Capacity, Goods, Stash, MAX_CUSTODY_ENTRIES};
 
 /// Months of history kept for the statement.
 pub const HISTORY_MONTHS: usize = 36;
@@ -70,6 +71,10 @@ pub struct State {
     /// Set while the player views a property from inside (saved, so a crash can be undone).
     pub viewing: Option<Viewing>,
     pub history: Vec<MonthSummary>,
+    /// The stash of each home that has something in it (empty stashes are not kept).
+    pub stashes: Vec<Stash>,
+    /// Goods of homes the player no longer holds, waiting to be claimed at any home.
+    pub custody: Goods,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,7 +239,73 @@ impl State {
             leases: Vec::new(),
             viewing: None,
             history: Vec::new(),
+            stashes: Vec::new(),
+            custody: Goods::default(),
         }
+    }
+
+    /// The player owns or rents the property (also while the bank is selling it).
+    pub fn holds(&self, id: &str) -> bool {
+        self.owned(id).is_some() || self.lease(id).is_some()
+    }
+
+    /// What the stash of `id` holds (empty if nothing).
+    pub fn stash(&self, id: &str) -> Option<&Goods> {
+        self.stashes.iter().find(|s| s.id == id).map(|s| &s.goods)
+    }
+
+    /// Changes the stash of `id` (made if missing); an empty stash is dropped afterwards.
+    pub fn with_stash<R>(&mut self, id: &str, f: impl FnOnce(&mut Goods) -> R) -> R {
+        let at = match self.stashes.iter().position(|s| s.id == id) {
+            Some(at) => at,
+            None => {
+                self.stashes.push(Stash {
+                    id: id.to_string(),
+                    goods: Goods::default(),
+                });
+                self.stashes.len() - 1
+            }
+        };
+        let r = f(&mut self.stashes[at].goods);
+        if self.stashes[at].goods.is_empty() {
+            self.stashes.remove(at);
+        }
+        r
+    }
+
+    /// Stash slots and safe limit of a property: the catalog's, plus the slots of upgrades (an
+    /// owner's), at most [`catalog::MAX_STORAGE_SLOTS`]. A property with no slots of its own
+    /// (`storage 0`) gets none from upgrades either.
+    pub fn stash_capacity(&self, catalog: &Catalog, id: &str) -> Capacity {
+        let Some(p) = catalog.get(id) else {
+            return Capacity { slots: 0, safe: 0 };
+        };
+        let slots = if p.storage_slots == 0 {
+            0
+        } else {
+            self.storage_slots(catalog, id)
+                .min(catalog::MAX_STORAGE_SLOTS)
+        };
+        Capacity {
+            slots,
+            safe: p.safe_limit.max(0),
+        }
+    }
+
+    /// Moves the stashes of properties the player no longer holds into custody. Returns their
+    /// ids. A stash that custody cannot take (its limits) stays where it is, to try again later.
+    pub fn sweep_to_custody(&mut self) -> Vec<String> {
+        let mut moved = Vec::new();
+        let mut kept = Vec::new();
+        for s in std::mem::take(&mut self.stashes) {
+            if self.holds(&s.id) || !self.custody.absorb(&s.goods, MAX_CUSTODY_ENTRIES) {
+                kept.push(s);
+            } else {
+                moved.push(s.id);
+            }
+        }
+        self.stashes = kept;
+        moved
     }
 
     pub fn owned(&self, id: &str) -> Option<&Owned> {

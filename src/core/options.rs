@@ -12,6 +12,7 @@
 //! time_skip_enabled = on   # resting and waiting at your own or rented home
 //! rest_max_hours = 12      # the longest single rest or wait, 1 to 12 (old name: max_skip_hours)
 //! rest_effect_enabled = on # resting gives a recovery effect
+//! storage_enabled = on     # a stash and a safe at every home you own or rent
 //! language = en            # en or de
 //! ```
 
@@ -98,6 +99,8 @@ pub struct Options {
     /// The longest single rest or wait, 1 to [`MAX_REST_HOURS`].
     pub rest_max_hours: u32,
     pub rest_effect_enabled: bool,
+    /// A stash and a safe at every home (see `storage`).
+    pub storage_enabled: bool,
 }
 
 /// No single rest is longer than this, whatever the options say, so one skip can never cross
@@ -118,6 +121,7 @@ impl Default for Options {
             time_skip_enabled: true,
             rest_max_hours: MAX_REST_HOURS,
             rest_effect_enabled: true,
+            storage_enabled: true,
         }
     }
 }
@@ -177,6 +181,10 @@ pub fn parse(text: &str) -> (Options, Vec<String>) {
             },
             "rest_effect_enabled" => match switch(value) {
                 Some(v) => o.rest_effect_enabled = v,
+                None => bad(&mut notes),
+            },
+            "storage_enabled" => match switch(value) {
+                Some(v) => o.storage_enabled = v,
                 None => bad(&mut notes),
             },
             // `max_skip_hours` is the first name of this option, still read
@@ -288,6 +296,15 @@ mod tests {
             12,
             "the sleep option is a different one"
         );
+    }
+
+    #[test]
+    fn storage_is_on_by_default_and_can_be_switched_off() {
+        assert!(Options::default().storage_enabled);
+        let (o, notes) = parse("storage_enabled = off\n");
+        assert!(notes.is_empty() && !o.storage_enabled);
+        let (o, notes) = parse("storage_enabled = sometimes\n");
+        assert!(o.storage_enabled && notes.len() == 1);
     }
 
     #[test]
