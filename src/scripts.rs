@@ -277,6 +277,9 @@ pub enum Action {
     Note,
 }
 
+/// Bytes of heap the tracking scan looks through per frame.
+const TRK_SCAN_PER_FRAME: usize = 16 << 20;
+
 /// The experiment: where the snapshot files go and how many were taken.
 pub struct Plan {
     dir: PathBuf,
@@ -290,6 +293,7 @@ pub struct Plan {
     prg_seen: Option<Vec<u32>>,
     prg_frames: u32,
     trk: Option<crate::tracking::TrkLayout>,
+    trk_scan: Option<crate::tracking::Scanner>,
 }
 
 impl Plan {
@@ -305,6 +309,7 @@ impl Plan {
             prg_seen: None,
             prg_frames: 0,
             trk: None,
+            trk_scan: None,
         }
     }
 
@@ -356,16 +361,18 @@ impl Plan {
                 Some(l) => crate::ui_probe::snapshot(mem, l, &mut self.ui_last, out),
                 None => out.push("UI snapshot: the [layout] entries for it are missing".into()),
             },
-            Some(Action::Tracking) => match &self.trk {
-                Some(t) => crate::tracking::dump(
-                    mem,
-                    t,
-                    &crate::tracking::tls_blocks(),
-                    &crate::win::private_regions(),
-                    &self.dir,
-                    out,
-                ),
-                None => out.push("TRK the [layout] entries for it are missing".into()),
+            Some(Action::Tracking) => match (&self.trk, &self.trk_scan) {
+                (None, _) => out.push("TRK the [layout] entries for it are missing".into()),
+                (Some(_), Some(_)) => out.push("TRK a scan is still running".into()),
+                (Some(_), None) => {
+                    // the heap scan runs a little each frame; the dump follows when it is done
+                    let sc = crate::tracking::Scanner::new(crate::win::private_regions());
+                    out.push(format!(
+                        "TRK scanning {} MiB of heap over the next frames",
+                        sc.total() >> 20
+                    ));
+                    self.trk_scan = Some(sc);
+                }
             },
             Some(Action::Programs) => {
                 // the key dumps everything and then keeps watching for programs that start later
@@ -396,6 +403,22 @@ impl Plan {
                 self.notes += 1;
             }
             None => {
+                if let (Some(t), Some(sc)) = (&self.trk, &mut self.trk_scan) {
+                    if sc.advance(mem, t, TRK_SCAN_PER_FRAME) {
+                        if let Some(sc) = self.trk_scan.take() {
+                            out.push(format!("TRK scan done, {} MiB", sc.scanned >> 20));
+                            let found = sc.finish();
+                            crate::tracking::dump(
+                                mem,
+                                t,
+                                &crate::tracking::tls_blocks(),
+                                &found,
+                                &self.dir,
+                                out,
+                            );
+                        }
+                    }
+                }
                 if let Some(seen) = &mut self.prg_seen {
                     self.prg_frames += 1;
                     if self.prg_frames >= 30 {

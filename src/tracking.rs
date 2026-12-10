@@ -236,31 +236,62 @@ fn list(mem: &dyn Mem, l: &TrkLayout, wrapper: usize, out: &mut Regions) -> Opti
 }
 
 /// Looks through memory regions for delegate objects that carry one of the accessor function
-/// offsets, and returns the data objects (the first field of such a delegate) that carry at least
-/// two of them, with how many matches each has. This needs no handle table.
-fn find_data_objects(
-    mem: &dyn Mem,
-    l: &TrkLayout,
-    regions: &[(usize, usize)],
-) -> Vec<(usize, usize)> {
-    let targets = [
-        l.g("TRK_FN_A") as u32,
-        l.g("TRK_FN_B") as u32,
-        l.g("TRK_FN_C") as u32,
-    ];
-    let (func_at, self_at) = (l.g("DELEGATE_FUNC"), l.g("DELEGATE_SELF"));
-    let mut hits: HashMap<usize, Vec<u32>> = HashMap::new();
-    const CHUNK: usize = 1 << 20;
-    for &(start, len) in regions {
-        let mut at = start;
-        while at < start + len {
-            let n = CHUNK.min(start + len - at);
+/// offsets, a little per call so the game keeps running. It needs no handle table.
+pub struct Scanner {
+    regions: Vec<(usize, usize)>,
+    region: usize,
+    offset: usize,
+    hits: HashMap<usize, Vec<u32>>,
+    pub scanned: usize,
+}
+
+impl Scanner {
+    pub fn new(regions: Vec<(usize, usize)>) -> Scanner {
+        Scanner {
+            regions,
+            region: 0,
+            offset: 0,
+            hits: HashMap::new(),
+            scanned: 0,
+        }
+    }
+
+    /// Total size of the regions to look through.
+    pub fn total(&self) -> usize {
+        self.regions.iter().map(|r| r.1).sum()
+    }
+
+    /// Scans about `budget` bytes more; true when everything has been scanned.
+    pub fn advance(&mut self, mem: &dyn Mem, l: &TrkLayout, budget: usize) -> bool {
+        let targets = [
+            l.g("TRK_FN_A") as u32,
+            l.g("TRK_FN_B") as u32,
+            l.g("TRK_FN_C") as u32,
+        ];
+        let (func_at, self_at) = (l.g("DELEGATE_FUNC"), l.g("DELEGATE_SELF"));
+        const CHUNK: usize = 1 << 20;
+        let mut left = budget;
+        let started = std::time::Instant::now();
+        while left > 0
+            && self.region < self.regions.len()
+            && started.elapsed() < std::time::Duration::from_millis(6)
+        {
+            let (start, len) = self.regions[self.region];
+            if self.offset >= len {
+                self.region += 1;
+                self.offset = 0;
+                continue;
+            }
+            let at = start + self.offset;
+            let n = CHUNK.min(len - self.offset);
             if let Some(bytes) = mem.bytes(at, n) {
                 for (i, w) in bytes.chunks_exact(8).enumerate() {
-                    let v = u64::from_le_bytes(w.try_into().unwrap());
-                    // low half: code offset below three flag bits; high half: program id (nonzero)
-                    let (code, program) = ((v as u32) & 0x1FFF_FFFF, (v >> 32) as u32);
-                    if program == 0 || !targets.contains(&code) {
+                    let low = u32::from_le_bytes(w[..4].try_into().unwrap()) & 0x1FFF_FFFF;
+                    if !targets.contains(&low) {
+                        continue;
+                    }
+                    // high half: program id (nonzero)
+                    if u32::from_le_bytes(w[4..].try_into().unwrap()) == 0 {
                         continue;
                     }
                     let addr = at + i * 8;
@@ -269,32 +300,51 @@ fn find_data_objects(
                     }
                     let obj = addr - func_at;
                     if let Some(me) = mem.u64(obj + self_at).filter(|p| plausible(*p)) {
-                        hits.entry(me as usize).or_default().push(code);
+                        self.hits.entry(me as usize).or_default().push(low);
                     }
                 }
             }
-            at += n;
+            self.offset += n;
+            self.scanned += n;
+            left = left.saturating_sub(n);
         }
+        self.region >= self.regions.len()
     }
-    let mut found: Vec<(usize, usize)> = hits
-        .into_iter()
-        .filter_map(|(me, mut codes)| {
-            codes.sort_unstable();
-            codes.dedup();
-            (codes.len() >= 2).then_some((me, codes.len()))
-        })
-        .collect();
-    found.sort_unstable();
-    found
+
+    /// The data objects that carry at least two of the accessor functions, with how many.
+    pub fn finish(self) -> Vec<(usize, usize)> {
+        let mut found: Vec<(usize, usize)> = self
+            .hits
+            .into_iter()
+            .filter_map(|(me, mut codes)| {
+                codes.sort_unstable();
+                codes.dedup();
+                (codes.len() >= 2).then_some((me, codes.len()))
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
 }
 
-/// One dump. `tls_blocks` are the candidates for the thread-local blocks; `regions` the memory
-/// regions to look through for the data objects.
+#[cfg(test)]
+fn find_data_objects(
+    mem: &dyn Mem,
+    l: &TrkLayout,
+    regions: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let mut s = Scanner::new(regions.to_vec());
+    while !s.advance(mem, l, 1 << 20) {}
+    s.finish()
+}
+
+/// One dump. `tls_blocks` are the candidates for the thread-local blocks; `found` the data
+/// objects (address, accessor delegates) the heap scan found.
 pub fn dump_into(
     mem: &dyn Mem,
     l: &TrkLayout,
     tls_blocks: &[usize],
-    regions: &[(usize, usize)],
+    found: &[(usize, usize)],
     out: &mut Vec<String>,
 ) -> Vec<u8> {
     let mut file = Regions::default();
@@ -447,7 +497,7 @@ pub fn dump_into(
     }
 
     // the data objects found by their accessor delegates, without any handle
-    for (me, matches) in find_data_objects(mem, l, regions) {
+    for &(me, matches) in found {
         out.push(format!(
             "TRK data object {me:#x} found by {matches} accessor delegate(s)"
         ));
@@ -545,11 +595,11 @@ pub fn dump(
     mem: &dyn Mem,
     l: &TrkLayout,
     tls_blocks: &[usize],
-    regions: &[(usize, usize)],
+    found: &[(usize, usize)],
     dir: &Path,
     out: &mut Vec<String>,
 ) {
-    let bytes = dump_into(mem, l, tls_blocks, regions, out);
+    let bytes = dump_into(mem, l, tls_blocks, found, out);
     let mut n = 1;
     while dir.join(format!("estates-trk-{n:02}.bin")).exists() {
         n += 1;
