@@ -392,6 +392,7 @@ impl Controller {
                     }
                 }
                 Settled::Missed(n) => self.say(host, Msg::MissedPayment { name, in_a_row: n }),
+                Settled::Unpaid => {}
                 Settled::Foreclosed(_) => self.say(host, Msg::Foreclosed { name }),
             }
             changed = true;
@@ -721,13 +722,25 @@ pub mod tests {
             "the instalment and the running costs were charged"
         );
         h.refuse_charge = true;
-        for m in 7..=9 {
+        h.date = GameDate::new(2026, 7, 10).unwrap();
+        c.tick(&mut h);
+        assert!(
+            c.state.owned("loft_01").is_some(),
+            "a missed month is tolerated"
+        );
+        for m in 8..=9 {
             h.date = GameDate::new(2026, m, 10).unwrap();
             c.tick(&mut h);
         }
         assert!(
+            c.state.owned("loft_01").is_some(),
+            "three missed months are tolerated"
+        );
+        h.date = GameDate::new(2026, 10, 10).unwrap();
+        c.tick(&mut h);
+        assert!(
             c.state.owned.is_empty(),
-            "foreclosed after three missed instalments"
+            "lost after more than three missed payments"
         );
         assert!(
             h.notes.iter().any(|n| n.contains("missed"))

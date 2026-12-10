@@ -135,8 +135,11 @@ pub struct Bill {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settled {
     Booked,
-    /// The payment was missed; this many in a row now.
+    /// The payment was missed; this many months in a row now.
     Missed(u32),
+    /// The running costs of a financed property were missed; the month is counted by the
+    /// instalment, so this one adds no arrears.
+    Unpaid,
     /// Too many missed payments: the bank took the property.
     Foreclosed(String),
 }
@@ -502,13 +505,17 @@ impl State {
             }
             _ => {}
         }
-        // missed
+        // missed: one bill a month counts towards the grace period (the instalment if there is a
+        // loan, otherwise the running costs), so the grace is counted in months, not in bills
         let Some(o) = self.owned_mut(&bill.id) else {
             return Settled::Booked;
         };
+        if bill.kind == BillKind::Running && o.loan.is_some() {
+            return Settled::Unpaid;
+        }
         o.arrears += 1;
         let n = o.arrears;
-        if n >= economy::FORECLOSURE_AFTER {
+        if n > economy::GRACE_MONTHS {
             self.owned.retain(|x| x.id != bill.id);
             return Settled::Foreclosed(bill.id.clone());
         }
@@ -819,7 +826,7 @@ mod tests {
     }
 
     #[test]
-    fn three_missed_payments_in_a_row_lose_the_property() {
+    fn three_missed_payments_are_tolerated_and_the_fourth_loses_the_property() {
         let (c, o, mut s) = world();
         s.advance(&c, &o, date(2026, 1));
         buy(
@@ -833,7 +840,7 @@ mod tests {
             },
         );
         let mut results = Vec::new();
-        for m in 2..=4 {
+        for m in 2..=5 {
             for b in s.advance(&c, &o, date(2026, m)) {
                 if b.kind == BillKind::Loan {
                     results.push(s.settle(&b, false));
@@ -847,10 +854,34 @@ mod tests {
             vec![
                 Settled::Missed(1),
                 Settled::Missed(2),
+                Settled::Missed(3),
                 Settled::Foreclosed("loft_01".into())
             ]
         );
         assert!(s.owned.is_empty());
+    }
+
+    #[test]
+    fn a_month_with_two_missed_bills_counts_once() {
+        let (c, o, mut s) = world();
+        s.advance(&c, &o, date(2026, 1));
+        buy(
+            &mut s,
+            &c,
+            &o,
+            "loft_01",
+            Payment::Financed {
+                down: 70_000,
+                months: 120,
+            },
+        );
+        let results: Vec<Settled> = s
+            .advance(&c, &o, date(2026, 2))
+            .iter()
+            .map(|b| s.settle(b, false))
+            .collect();
+        assert_eq!(results, vec![Settled::Unpaid, Settled::Missed(1)]);
+        assert_eq!(s.owned("loft_01").unwrap().arrears, 1);
     }
 
     #[test]

@@ -111,8 +111,8 @@ pub fn render(lang: Lang, msg: &Msg) -> String {
         Msg::Refused(r) => refusal(de, r),
         Msg::ChargeFailed => pick("The payment did not go through.".into(), "Die Zahlung ist nicht durchgegangen.".into()),
         Msg::MissedPayment { name, in_a_row } => pick(
-            format!("Payment for {name} missed ({in_a_row} in a row). The bank will take it back after {}.", super::economy::FORECLOSURE_AFTER),
-            format!("Zahlung für {name} ausgeblieben ({in_a_row} in Folge). Nach {} holt die Bank sie sich zurück.", super::economy::FORECLOSURE_AFTER),
+            format!("Payment for {name} missed ({in_a_row} in a row). {} are tolerated; one more and you lose it.", super::economy::GRACE_MONTHS),
+            format!("Zahlung für {name} ausgeblieben ({in_a_row} in Folge). {} werden geduldet; eine mehr und du verlierst sie.", super::economy::GRACE_MONTHS),
         ),
         Msg::Foreclosed { name } => pick(format!("The bank took {name} back."), format!("Die Bank hat {name} zurückgeholt.")),
         Msg::LoanPaidOff { name } => pick(format!("The loan on {name} is paid off."), format!("Der Kredit für {name} ist abbezahlt.")),

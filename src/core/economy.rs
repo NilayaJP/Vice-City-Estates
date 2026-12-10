@@ -6,8 +6,13 @@ use super::options::{Level, Options};
 pub const MIN_DOWN_PERCENT: i64 = 20;
 pub const MIN_TERM_MONTHS: u32 = 12;
 pub const MAX_TERM_MONTHS: u32 = 360;
-/// Missed instalments after which the bank takes the property back.
-pub const FORECLOSURE_AFTER: u32 = 3;
+/// Missed months in a row that are tolerated (with a warning each); the next one evicts the
+/// player (a renter loses the lease, an owner gets a forced sale).
+pub const GRACE_MONTHS: u32 = 3;
+/// Monthly rent per 10,000 of the purchase price (0.30 percent), utilities included.
+pub const RENT_PER_10_000: i64 = 30;
+/// The deposit of a lease, in monthly rents.
+pub const DEPOSIT_MONTHS: i64 = 2;
 /// The agent's cut of a sale, per cent.
 pub const BROKER_PERCENT: i64 = 3;
 
@@ -131,6 +136,23 @@ pub fn broker_fee(value: i64) -> i64 {
     value * BROKER_PERCENT / 100
 }
 
+/// The monthly rent of a property that costs `price` today, utilities included, scaled by the
+/// player's running-cost level. Below owning on a loan, above the bare costs of owning in cash.
+pub fn monthly_rent(price: i64, level: Level) -> i64 {
+    price * RENT_PER_10_000 / 10_000 * level.percent() / 100
+}
+
+/// The deposit for a lease with this monthly rent.
+pub fn deposit(rent: i64) -> i64 {
+    rent * DEPOSIT_MONTHS
+}
+
+/// What an evicted owner receives from the forced sale: the sale value minus the loan that is
+/// paid off and the agent's cut, never below zero.
+pub fn eviction_payout(value: i64, debt: i64) -> i64 {
+    (value - debt.max(0) - broker_fee(value)).max(0)
+}
+
 /// What it costs to bring a property back to perfect condition: 4 percent of the base price for
 /// a complete wreck, in proportion to the damage.
 pub fn renovation_cost(base: i64, condition: u32) -> i64 {
@@ -234,6 +256,27 @@ mod tests {
         assert_eq!(sale_value(1_000_000, 1200, 1000, 0), 1_200_000);
         assert_eq!(sale_value(1_000_000, 1000, 1000, 40_000), 1_040_000);
         assert_eq!(broker_fee(1_000_000), 30_000);
+    }
+
+    #[test]
+    fn rent_deposit_and_eviction_payout() {
+        assert_eq!(monthly_rent(350_000, Level::Normal), 1_050);
+        assert_eq!(monthly_rent(350_000, Level::Low), 525);
+        assert_eq!(monthly_rent(350_000, Level::High), 1_575);
+        assert_eq!(monthly_rent(350_000, Level::Off), 0);
+        assert_eq!(deposit(1_050), 2_100);
+        assert_eq!(
+            eviction_payout(1_000_000, 200_000),
+            1_000_000 - 200_000 - broker_fee(1_000_000)
+        );
+        assert_eq!(eviction_payout(100_000, 500_000), 0, "never below zero");
+        assert_eq!(GRACE_MONTHS, 3);
+        // rent sits between the bare running costs of owning in cash and owning on a loan
+        let price = 350_000;
+        let rent = monthly_rent(price, Level::Normal);
+        assert!(rent > running_costs(price, Level::Normal, true).total());
+        let loan = Loan::new(price * 80 / 100, 600, 240);
+        assert!(rent < loan.payment + running_costs(price, Level::Normal, true).total());
     }
 
     #[test]
