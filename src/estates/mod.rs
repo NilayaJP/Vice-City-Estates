@@ -14,7 +14,7 @@ pub mod pool;
 pub mod settings;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, TryLockError};
 use std::time::Instant;
 
@@ -82,6 +82,7 @@ impl Inner {
         self.driver
             .step(frame, &mut self.host, parts, &mut self.out);
         self.host.drive();
+        self.out.extend(self.display.take_log());
     }
 
     /// After an error: a running move is stopped, the menu is hidden and the input given back.
@@ -101,13 +102,49 @@ static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static STOPPED: AtomicBool = AtomicBool::new(false);
+/// The thread that drives the mod (the first one that ran the frame hook; 0: none yet).
+static FRAME_THREAD: AtomicU32 = AtomicU32::new(0);
+static OTHER_THREAD_TOLD: AtomicBool = AtomicBool::new(false);
+
+/// Lines kept for the logger thread at most. If it stopped (its own error ends it and nothing
+/// restarts it), the oldest lines are dropped instead of the buffer growing.
+const LOG_MAX: usize = 4_096;
+
+fn push_bounded(buf: &mut Vec<String>, lines: Vec<String>, max: usize) {
+    buf.extend(lines);
+    if buf.len() > max {
+        let extra = buf.len() - max;
+        buf.drain(..extra);
+    }
+}
 
 fn log(lines: Vec<String>) {
     if lines.is_empty() {
         return;
     }
     if let Ok(mut l) = LOG.lock() {
-        l.extend(lines);
+        push_bounded(&mut l, lines, LOG_MAX);
+    }
+}
+
+/// Whether thread `id` may drive the mod: the first thread that asks becomes the frame thread
+/// (logged), any other one is skipped (told once). The game state is only ever touched from
+/// the thread that runs the game's update.
+fn frame_thread(cell: &AtomicU32, told: &AtomicBool, id: u32, out: &mut Vec<String>) -> bool {
+    match cell.compare_exchange(0, id, Relaxed, Relaxed) {
+        Ok(_) => {
+            out.push(format!("ESTATES driven by the frame hook on thread {id}"));
+            true
+        }
+        Err(first) if first == id => true,
+        Err(first) => {
+            if !told.swap(true, Relaxed) {
+                out.push(format!(
+                    "ESTATES the frame hook also ran on thread {id}: skipped there (the mod stays on thread {first})"
+                ));
+            }
+            false
+        }
     }
 }
 
@@ -214,6 +251,17 @@ pub fn start(host: GameHost, controller: Controller, setup: Setup) {
 /// Called once per frame by the hook. Never blocks and never lets a panic out.
 pub fn on_frame() {
     if STOPPED.load(Relaxed) {
+        return;
+    }
+    let mut said = Vec::new();
+    let mine = frame_thread(
+        &FRAME_THREAD,
+        &OTHER_THREAD_TOLD,
+        crate::win::thread_id(),
+        &mut said,
+    );
+    log(said);
+    if !mine {
         return;
     }
     let mut guard = match ACTIVE.try_lock() {
@@ -325,6 +373,29 @@ mod tests {
             "no half-written file left"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_log_buffer_drops_its_oldest_lines_past_its_size() {
+        let mut buf: Vec<String> = Vec::new();
+        push_bounded(&mut buf, (0..10).map(|i| i.to_string()).collect(), 4);
+        assert_eq!(buf, ["6", "7", "8", "9"]);
+        push_bounded(&mut buf, vec!["10".into()], 4);
+        assert_eq!(buf, ["7", "8", "9", "10"]);
+    }
+
+    #[test]
+    fn only_the_first_frame_thread_drives_the_mod() {
+        let cell = std::sync::atomic::AtomicU32::new(0);
+        let warned = AtomicBool::new(false);
+        let mut out = Vec::new();
+        assert!(frame_thread(&cell, &warned, 7, &mut out));
+        assert!(out[0].contains("thread 7"), "{out:?}");
+        assert!(frame_thread(&cell, &warned, 7, &mut out));
+        assert!(!frame_thread(&cell, &warned, 9, &mut out));
+        assert!(!frame_thread(&cell, &warned, 9, &mut out));
+        assert_eq!(out.len(), 2, "the other thread is told once: {out:?}");
+        assert!(frame_thread(&cell, &warned, 7, &mut out));
     }
 
     #[test]

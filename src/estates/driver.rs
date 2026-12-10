@@ -88,7 +88,7 @@ impl Driver {
     ) {
         // the reader still sees the keys, so a key held while the game comes back is no press
         let mut input = self.keys.edges(f.keys);
-        if !f.focused {
+        if !f.focused || !parts.display.working() {
             input = Inputs::default();
             self.menu.close();
         }
@@ -225,6 +225,8 @@ mod tests {
     struct FakeDisplay {
         shown: RefCell<usize>,
         hides: RefCell<usize>,
+        /// The window's thread died.
+        broken: bool,
     }
 
     impl Display for FakeDisplay {
@@ -236,6 +238,9 @@ mod tests {
         }
         fn client_size(&self) -> (i32, i32) {
             (1920, 1080)
+        }
+        fn working(&self) -> bool {
+            !self.broken
         }
     }
 
@@ -370,6 +375,19 @@ mod tests {
         assert!(!r.d.menu_open());
         // the rules go on in the background
         assert!(r.d.last_logic.is_some());
+    }
+
+    #[test]
+    fn a_display_that_stopped_working_keeps_the_menu_closed_and_the_input_free() {
+        let mut r = Rig::new();
+        r.press_toggle(0);
+        assert!(r.d.menu_open() && r.gate.locked());
+        // an input lock behind a picture nobody can see would trap the player
+        r.display.broken = true;
+        r.step(100, true, false, [false; 5]);
+        assert!(!r.d.menu_open() && !r.gate.locked());
+        r.press_toggle(200);
+        assert!(!r.d.menu_open());
     }
 
     #[test]

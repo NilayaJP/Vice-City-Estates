@@ -567,7 +567,18 @@ impl OverlayWindow {
         let inner = shared.clone();
         let thread = std::thread::Builder::new()
             .name("estates-overlay".into())
-            .spawn(move || run_window(inner, desktop, ready_tx))
+            .spawn(move || {
+                let said = inner.clone();
+                let run =
+                    std::panic::AssertUnwindSafe(move || run_window(inner, desktop, ready_tx));
+                if std::panic::catch_unwind(run).is_err() {
+                    // nothing restarts it: the menu stays closed from now on (see `working`)
+                    said.say(
+                        "overlay: the window thread stopped after an error, the menu stays closed"
+                            .into(),
+                    );
+                }
+            })
             .ok()?;
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(true) => Some(OverlayWindow {
@@ -612,6 +623,11 @@ impl OverlayWindow {
     pub fn client_size(&self) -> (i32, i32) {
         let v = self.shared.client.load(Ordering::Relaxed);
         ((v >> 32) as i32, v as i32)
+    }
+
+    /// Whether the window's thread still runs (it ends only on an error or on drop).
+    pub fn working(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
     pub fn take_log(&self) -> Vec<String> {

@@ -19,11 +19,26 @@ pub trait Display {
     fn hide(&self);
     /// The game window's client size, (0, 0) when there is none.
     fn client_size(&self) -> (i32, i32);
+    /// Whether pictures can still be shown (the window's thread is alive). A menu that cannot be
+    /// seen must not lock the input.
+    fn working(&self) -> bool {
+        true
+    }
+    /// Lines the display wrote since the last call.
+    fn take_log(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl Display for OverlayWindow {
     fn show(&self, frame: Frame) {
         OverlayWindow::show(self, frame)
+    }
+    fn working(&self) -> bool {
+        OverlayWindow::working(self)
+    }
+    fn take_log(&self) -> Vec<String> {
+        OverlayWindow::take_log(self)
     }
     fn hide(&self) {
         OverlayWindow::hide(self)
