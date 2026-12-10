@@ -32,6 +32,26 @@ pub struct Owned {
     pub tenant_rent: i64,
 }
 
+/// A property the player rents: never owned, cannot be sold or upgraded, can be ended any time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lease {
+    pub id: String,
+    pub since_month: i64,
+    /// Monthly rent, utilities included (fixed when the lease starts).
+    pub rent: i64,
+    /// Refunded when the lease ends, minus open arrears; kept on eviction.
+    pub deposit: i64,
+    /// Missed months in a row.
+    pub arrears: u32,
+}
+
+/// The player is looking around inside a property; `door` is where they stood outside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Viewing {
+    pub id: String,
+    pub door: [f32; 3],
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MonthSummary {
     pub month: i64,
@@ -39,13 +59,16 @@ pub struct MonthSummary {
     pub expense: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub seed: u64,
     /// The month the bills were last run for.
     pub last_month: Option<i64>,
     pub market: Market,
     pub owned: Vec<Owned>,
+    pub leases: Vec<Lease>,
+    /// Set while the player views a property from inside (saved, so a crash can be undone).
+    pub viewing: Option<Viewing>,
     pub history: Vec<MonthSummary>,
 }
 
@@ -54,8 +77,13 @@ pub enum Refusal {
     UnknownProperty,
     AlreadyOwned,
     NotOwned,
-    NotEnoughMoney { needed: i64, available: i64 },
-    DownPaymentTooLow { minimum: i64 },
+    NotEnoughMoney {
+        needed: i64,
+        available: i64,
+    },
+    DownPaymentTooLow {
+        minimum: i64,
+    },
     BadTerm,
     LoansOff,
     UnknownUpgrade,
@@ -63,6 +91,10 @@ pub enum Refusal {
     NothingToDo,
     InArrears,
     TooRunDownForTenant,
+    AlreadyRented,
+    NotRented,
+    /// The property has no walkable interior and is not offered.
+    NoInterior,
 }
 
 /// How a purchase is paid.
@@ -99,6 +131,22 @@ pub struct Sale {
     pub net: i64,
 }
 
+/// A checked lease: charge `deposit` (the first rent comes with the next monthly bill), then
+/// `commit_rent`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rental {
+    pub id: String,
+    pub rent: i64,
+    pub deposit: i64,
+}
+
+/// A checked end of a lease: credit `refund`, then `commit_end_lease`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaseEnd {
+    pub id: String,
+    pub refund: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkKind {
     Upgrade(&'static str),
@@ -121,6 +169,8 @@ pub enum BillKind {
     Loan,
     /// Income from an NPC tenant coming in.
     TenantIncome,
+    /// The rent of a property the player leases.
+    Lease,
 }
 
 /// One monthly item for the game side: charge `amount` (credit for tenant income), then `settle`.
@@ -140,8 +190,16 @@ pub enum Settled {
     /// The running costs of a financed property were missed; the month is counted by the
     /// instalment, so this one adds no arrears.
     Unpaid,
-    /// Too many missed payments: the bank took the property.
-    Foreclosed(String),
+    /// Too many missed rents: the lease ended and the deposit is kept.
+    Evicted {
+        id: String,
+    },
+    /// Too many missed payments by an owner: the bank sold the property and pays out what is
+    /// left after the loan and the agent (`payout`, to be credited by the game side).
+    ForcedSale {
+        id: String,
+        payout: i64,
+    },
 }
 
 impl State {
@@ -151,12 +209,37 @@ impl State {
             last_month: None,
             market: Market::new(catalog.districts().iter().map(String::as_str)),
             owned: Vec::new(),
+            leases: Vec::new(),
+            viewing: None,
             history: Vec::new(),
         }
     }
 
     pub fn owned(&self, id: &str) -> Option<&Owned> {
         self.owned.iter().find(|o| o.id == id)
+    }
+
+    pub fn lease(&self, id: &str) -> Option<&Lease> {
+        self.leases.iter().find(|l| l.id == id)
+    }
+
+    fn lease_mut(&mut self, id: &str) -> Option<&mut Lease> {
+        self.leases.iter_mut().find(|l| l.id == id)
+    }
+
+    /// The player holds the property, owned or leased: refused if so.
+    fn check_free(&self, catalog: &Catalog, id: &str) -> Result<(), Refusal> {
+        let p = catalog.get(id).ok_or(Refusal::UnknownProperty)?;
+        if !p.offered() {
+            return Err(Refusal::NoInterior);
+        }
+        if self.owned(id).is_some() {
+            return Err(Refusal::AlreadyOwned);
+        }
+        if self.lease(id).is_some() {
+            return Err(Refusal::AlreadyRented);
+        }
+        Ok(())
     }
 
     fn owned_mut(&mut self, id: &str) -> Option<&mut Owned> {
@@ -230,9 +313,7 @@ impl State {
         available: i64,
     ) -> Result<Purchase, Refusal> {
         let quote = self.quote(catalog, options, id, progress)?;
-        if self.owned(id).is_some() {
-            return Err(Refusal::AlreadyOwned);
-        }
+        self.check_free(catalog, id)?;
         let p = catalog.get(id).ok_or(Refusal::UnknownProperty)?;
         let (charge, loan) = match payment {
             Payment::Cash => (quote.price, None),
@@ -282,6 +363,57 @@ impl State {
             arrears: 0,
             tenant_rent: 0,
         });
+    }
+
+    /// Checks a lease: the rent follows today's price, the deposit is charged now.
+    pub fn prepare_rent(
+        &self,
+        catalog: &Catalog,
+        options: &Options,
+        id: &str,
+        progress: u32,
+        available: i64,
+    ) -> Result<Rental, Refusal> {
+        let quote = self.quote(catalog, options, id, progress)?;
+        self.check_free(catalog, id)?;
+        let rent = economy::monthly_rent(quote.price, options.running_costs);
+        let deposit = economy::deposit(rent);
+        if deposit > available {
+            return Err(Refusal::NotEnoughMoney {
+                needed: deposit,
+                available,
+            });
+        }
+        Ok(Rental {
+            id: id.to_string(),
+            rent,
+            deposit,
+        })
+    }
+
+    /// Records a lease whose deposit the game side has charged.
+    pub fn commit_rent(&mut self, rental: Rental, month_index: i64) {
+        self.leases.push(Lease {
+            id: rental.id,
+            since_month: month_index,
+            rent: rental.rent,
+            deposit: rental.deposit,
+            arrears: 0,
+        });
+    }
+
+    /// Checks the end of a lease: the deposit comes back minus the rents still open.
+    pub fn prepare_end_lease(&self, id: &str) -> Result<LeaseEnd, Refusal> {
+        let l = self.lease(id).ok_or(Refusal::NotRented)?;
+        let open = l.rent.saturating_mul(i64::from(l.arrears));
+        Ok(LeaseEnd {
+            id: id.to_string(),
+            refund: (l.deposit - open).max(0),
+        })
+    }
+
+    pub fn commit_end_lease(&mut self, end: &LeaseEnd) {
+        self.leases.retain(|l| l.id != end.id);
     }
 
     /// Checks a sale: what the property fetches, the agent's cut and the loan that is paid off.
@@ -457,6 +589,16 @@ impl State {
                     });
                 }
             }
+            for l in &self.leases {
+                if l.rent > 0 {
+                    bills.push(Bill {
+                        month,
+                        id: l.id.clone(),
+                        kind: BillKind::Lease,
+                        amount: l.rent,
+                    });
+                }
+            }
         }
         self.last_month = Some(now);
         bills
@@ -479,12 +621,62 @@ impl State {
             .expect("just added")
     }
 
-    /// The game side reports what happened to a bill.
-    pub fn settle(&mut self, bill: &Bill, paid: bool) -> Settled {
+    /// True while the bill's property is still held the way the bill assumes (a lease bill needs
+    /// the lease, the others the ownership). Bills of a property lost earlier in the same batch
+    /// are not due any more: the game side must not charge them.
+    pub fn still_due(&self, bill: &Bill) -> bool {
+        match bill.kind {
+            BillKind::Lease => self.lease(&bill.id).is_some(),
+            _ => self.owned(&bill.id).is_some(),
+        }
+    }
+
+    /// What the bank pays an evicted owner: the sale value minus the loan and the agent's cut.
+    /// A property missing from the catalog is valued at its purchase price and condition.
+    fn forced_sale_payout(&self, catalog: &Catalog, id: &str) -> i64 {
+        let (value, debt) = match self.prepare_sell(catalog, id) {
+            Ok(sale) => (sale.value, sale.payoff),
+            Err(_) => self.owned(id).map_or((0, 0), |o| {
+                (
+                    economy::sale_value(o.bought_price, 1000, o.condition, 0),
+                    o.loan.map_or(0, |l| l.left),
+                )
+            }),
+        };
+        economy::eviction_payout(value, debt)
+    }
+
+    /// The game side reports what happened to a bill. A bill that is no longer due (see
+    /// [`State::still_due`]) changes nothing.
+    pub fn settle(&mut self, catalog: &Catalog, bill: &Bill, paid: bool) -> Settled {
+        if !self.still_due(bill) {
+            return Settled::Booked;
+        }
         match bill.kind {
             BillKind::TenantIncome => {
                 self.summary(bill.month).income += bill.amount;
                 return Settled::Booked;
+            }
+            BillKind::Lease => {
+                if paid {
+                    self.summary(bill.month).expense += bill.amount;
+                }
+                let Some(l) = self.lease_mut(&bill.id) else {
+                    return Settled::Booked;
+                };
+                if paid {
+                    l.arrears = 0;
+                    return Settled::Booked;
+                }
+                l.arrears += 1;
+                let n = l.arrears;
+                if n > economy::GRACE_MONTHS {
+                    self.leases.retain(|x| x.id != bill.id);
+                    return Settled::Evicted {
+                        id: bill.id.clone(),
+                    };
+                }
+                return Settled::Missed(n);
             }
             BillKind::Running | BillKind::Loan if paid => {
                 self.summary(bill.month).expense += bill.amount;
@@ -516,8 +708,12 @@ impl State {
         o.arrears += 1;
         let n = o.arrears;
         if n > economy::GRACE_MONTHS {
+            let payout = self.forced_sale_payout(catalog, &bill.id);
             self.owned.retain(|x| x.id != bill.id);
-            return Settled::Foreclosed(bill.id.clone());
+            return Settled::ForcedSale {
+                id: bill.id.clone(),
+                payout,
+            };
         }
         Settled::Missed(n)
     }
@@ -808,7 +1004,7 @@ mod tests {
         let bills = s.advance(&c, &o, date(2026, 2));
         let loan_before = s.owned("loft_01").unwrap().loan.unwrap().left;
         for b in &bills {
-            assert_eq!(s.settle(b, true), Settled::Booked);
+            assert_eq!(s.settle(&c, b, true), Settled::Booked);
         }
         assert!(s.owned("loft_01").unwrap().loan.unwrap().left < loan_before);
         let h = s.history.last().unwrap();
@@ -819,7 +1015,7 @@ mod tests {
             let year = 2026 + (m - 1) / 12;
             let month = (m - 1) % 12 + 1;
             for b in s.advance(&c, &o, date(year, month as u32)) {
-                s.settle(&b, true);
+                s.settle(&c, &b, true);
             }
         }
         assert!(s.owned("loft_01").unwrap().loan.is_none());
@@ -840,13 +1036,143 @@ mod tests {
             },
         );
         let mut results = Vec::new();
+        let mut last_sale = None;
         for m in 2..=5 {
             for b in s.advance(&c, &o, date(2026, m)) {
                 if b.kind == BillKind::Loan {
-                    results.push(s.settle(&b, false));
+                    last_sale = s.prepare_sell(&c, "loft_01").ok();
+                    results.push(s.settle(&c, &b, false));
                 } else {
-                    s.settle(&b, true);
+                    s.settle(&c, &b, true);
                 }
+            }
+        }
+        let sale = last_sale.unwrap();
+        let payout = economy::eviction_payout(sale.value, sale.payoff);
+        assert!(payout > 0, "the owner is not left with nothing");
+        assert_eq!(
+            results,
+            vec![
+                Settled::Missed(1),
+                Settled::Missed(2),
+                Settled::Missed(3),
+                Settled::ForcedSale {
+                    id: "loft_01".into(),
+                    payout
+                }
+            ]
+        );
+        assert!(s.owned.is_empty());
+    }
+
+    #[test]
+    fn a_forced_sale_with_a_loan_above_the_value_pays_nothing() {
+        let (c, o, mut s) = world();
+        s.advance(&c, &o, date(2026, 1));
+        buy(
+            &mut s,
+            &c,
+            &o,
+            "loft_01",
+            Payment::Financed {
+                down: 70_000,
+                months: 120,
+            },
+        );
+        s.owned_mut("loft_01").unwrap().loan.as_mut().unwrap().left = 5_000_000;
+        s.owned_mut("loft_01").unwrap().arrears = GRACE;
+        let bill = s
+            .advance(&c, &o, date(2026, 2))
+            .into_iter()
+            .find(|b| b.kind == BillKind::Loan)
+            .unwrap();
+        assert_eq!(
+            s.settle(&c, &bill, false),
+            Settled::ForcedSale {
+                id: "loft_01".into(),
+                payout: 0
+            }
+        );
+    }
+
+    const GRACE: u32 = economy::GRACE_MONTHS;
+
+    fn rent(s: &mut State, c: &Catalog, o: &Options, id: &str) -> Rental {
+        let r = s.prepare_rent(c, o, id, 0, i64::MAX).unwrap();
+        s.commit_rent(r.clone(), 24_000);
+        r
+    }
+
+    #[test]
+    fn renting_charges_the_deposit_and_blocks_a_second_rent_or_a_buy() {
+        let (c, o, mut s) = world();
+        let want_rent = economy::monthly_rent(350_000, o.running_costs);
+        assert_eq!(
+            s.prepare_rent(&c, &o, "loft_01", 0, 100),
+            Err(Refusal::NotEnoughMoney {
+                needed: economy::deposit(want_rent),
+                available: 100
+            })
+        );
+        assert!(s.leases.is_empty(), "preparing changes nothing");
+        let r = rent(&mut s, &c, &o, "loft_01");
+        assert_eq!(
+            (r.rent, r.deposit),
+            (want_rent, economy::deposit(want_rent))
+        );
+        assert_eq!(s.lease("loft_01").unwrap().since_month, 24_000);
+        assert_eq!(
+            s.prepare_rent(&c, &o, "loft_01", 0, i64::MAX),
+            Err(Refusal::AlreadyRented)
+        );
+        assert_eq!(
+            s.prepare_buy(&c, &o, "loft_01", 0, Payment::Cash, i64::MAX),
+            Err(Refusal::AlreadyRented)
+        );
+        buy(&mut s, &c, &o, "villa_07", Payment::Cash);
+        assert_eq!(
+            s.prepare_rent(&c, &o, "villa_07", 0, i64::MAX),
+            Err(Refusal::AlreadyOwned)
+        );
+        assert_eq!(
+            s.prepare_rent(&c, &o, "castle", 0, i64::MAX),
+            Err(Refusal::UnknownProperty)
+        );
+    }
+
+    #[test]
+    fn a_property_without_interior_is_not_offered() {
+        let (_, o, s) = world();
+        let text = catalog::SAMPLE.replace("interior sample_loft_room\n", "");
+        let c = catalog::parse(&text).0;
+        assert_eq!(
+            s.prepare_rent(&c, &o, "loft_01", 0, i64::MAX),
+            Err(Refusal::NoInterior)
+        );
+        assert_eq!(
+            s.prepare_buy(&c, &o, "loft_01", 0, Payment::Cash, i64::MAX),
+            Err(Refusal::NoInterior)
+        );
+    }
+
+    #[test]
+    fn three_missed_rents_are_tolerated_and_the_fourth_evicts() {
+        let (c, o, mut s) = world();
+        s.advance(&c, &o, date(2026, 1));
+        let r = rent(&mut s, &c, &o, "loft_01");
+        let bills = s.advance(&c, &o, date(2026, 2));
+        assert_eq!(bills.len(), 1);
+        assert_eq!((bills[0].kind, bills[0].amount), (BillKind::Lease, r.rent));
+        assert_eq!(s.settle(&c, &bills[0], false), Settled::Missed(1));
+        // a paid month resets the count
+        let b = s.advance(&c, &o, date(2026, 3)).remove(0);
+        assert_eq!(s.settle(&c, &b, true), Settled::Booked);
+        assert_eq!(s.lease("loft_01").unwrap().arrears, 0);
+        assert_eq!(s.history.last().unwrap().expense, r.rent);
+        let mut results = Vec::new();
+        for m in 4..=7 {
+            for b in s.advance(&c, &o, date(2026, m)) {
+                results.push(s.settle(&c, &b, false));
             }
         }
         assert_eq!(
@@ -855,10 +1181,65 @@ mod tests {
                 Settled::Missed(1),
                 Settled::Missed(2),
                 Settled::Missed(3),
-                Settled::Foreclosed("loft_01".into())
+                Settled::Evicted {
+                    id: "loft_01".into()
+                }
             ]
         );
-        assert!(s.owned.is_empty());
+        assert!(s.leases.is_empty());
+    }
+
+    #[test]
+    fn ending_a_lease_refunds_the_deposit_minus_arrears() {
+        let (c, o, mut s) = world();
+        assert_eq!(s.prepare_end_lease("loft_01"), Err(Refusal::NotRented));
+        let r = rent(&mut s, &c, &o, "loft_01");
+        let end = s.prepare_end_lease("loft_01").unwrap();
+        assert_eq!(end.refund, r.deposit);
+        s.leases[0].arrears = 1;
+        assert_eq!(
+            s.prepare_end_lease("loft_01").unwrap().refund,
+            r.deposit - r.rent
+        );
+        s.leases[0].arrears = 3;
+        assert_eq!(s.prepare_end_lease("loft_01").unwrap().refund, 0);
+        assert_eq!(s.leases.len(), 1, "preparing changes nothing");
+        let end = s.prepare_end_lease("loft_01").unwrap();
+        s.commit_end_lease(&end);
+        assert!(s.lease("loft_01").is_none());
+    }
+
+    #[test]
+    fn a_thirty_month_jump_bills_two_years_and_evicts_once() {
+        let (c, o, mut s) = world();
+        s.advance(&c, &o, date(2020, 1));
+        rent(&mut s, &c, &o, "loft_01");
+        buy(&mut s, &c, &o, "fixer_09", Payment::Cash);
+        let bills = s.advance(&c, &o, date(2022, 7));
+        let months: std::collections::BTreeSet<i64> = bills.iter().map(|b| b.month).collect();
+        assert_eq!(months.len() as i64, MAX_CATCH_UP);
+        let mut outcomes = Vec::new();
+        for b in &bills {
+            if s.still_due(b) {
+                outcomes.push(s.settle(&c, b, false));
+            }
+        }
+        let evictions = outcomes
+            .iter()
+            .filter(|r| matches!(r, Settled::Evicted { .. }))
+            .count();
+        let sales = outcomes
+            .iter()
+            .filter(|r| matches!(r, Settled::ForcedSale { .. }))
+            .count();
+        assert_eq!((evictions, sales), (1, 1));
+        assert!(s.leases.is_empty() && s.owned.is_empty());
+        // settling a bill of a property that is gone books nothing and evicts nothing
+        let before = s.clone();
+        for b in &bills {
+            assert_eq!(s.settle(&c, b, false), Settled::Booked);
+        }
+        assert_eq!(s, before);
     }
 
     #[test]
@@ -878,7 +1259,7 @@ mod tests {
         let results: Vec<Settled> = s
             .advance(&c, &o, date(2026, 2))
             .iter()
-            .map(|b| s.settle(b, false))
+            .map(|b| s.settle(&c, b, false))
             .collect();
         assert_eq!(results, vec![Settled::Unpaid, Settled::Missed(1)]);
         assert_eq!(s.owned("loft_01").unwrap().arrears, 1);
@@ -903,13 +1284,13 @@ mod tests {
             .into_iter()
             .find(|b| b.kind == BillKind::Loan)
             .unwrap();
-        assert_eq!(s.settle(&bill, false), Settled::Missed(1));
+        assert_eq!(s.settle(&c, &bill, false), Settled::Missed(1));
         let bill = s
             .advance(&c, &o, date(2026, 3))
             .into_iter()
             .find(|b| b.kind == BillKind::Loan)
             .unwrap();
-        s.settle(&bill, true);
+        s.settle(&c, &bill, true);
         assert_eq!(s.owned("loft_01").unwrap().arrears, 0);
     }
 

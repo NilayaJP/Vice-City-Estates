@@ -92,6 +92,8 @@ pub fn from_text(text: &str) -> Result<State, LoadError> {
         last_month: None,
         market: Market::default(),
         owned: Vec::new(),
+        leases: Vec::new(),
+        viewing: None,
         history: Vec::new(),
     };
     let mut have_seed = false;
@@ -267,7 +269,7 @@ mod tests {
             .unwrap();
         s.commit_buy(p, 24_314);
         for b in s.advance(&c, &o, GameDate::new(2026, 5, 1).unwrap()) {
-            s.settle(&b, true);
+            s.settle(&c, &b, true);
         }
         s
     }

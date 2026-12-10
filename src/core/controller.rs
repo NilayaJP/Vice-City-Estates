@@ -376,13 +376,16 @@ impl Controller {
         let bills = self.state.advance(&self.catalog, &self.options, today);
         let mut changed = before != self.state.last_month;
         for bill in bills {
+            if !self.state.still_due(&bill) {
+                continue; // the property was lost earlier in this batch
+            }
             let paid = match bill.kind {
                 BillKind::TenantIncome => host.credit(bill.amount),
                 _ => host.charge(bill.amount),
             };
             let name = self.name(&bill.id);
             let had_loan = self.state.owned(&bill.id).is_some_and(|o| o.loan.is_some());
-            match self.state.settle(&bill, paid) {
+            match self.state.settle(&self.catalog, &bill, paid) {
                 Settled::Booked => {
                     if bill.kind == BillKind::Loan
                         && had_loan
@@ -393,7 +396,14 @@ impl Controller {
                 }
                 Settled::Missed(n) => self.say(host, Msg::MissedPayment { name, in_a_row: n }),
                 Settled::Unpaid => {}
-                Settled::Foreclosed(_) => self.say(host, Msg::Foreclosed { name }),
+                // interim until the eviction flow: the payout is credited, the old notice shown
+                Settled::ForcedSale { payout, .. } => {
+                    if payout > 0 {
+                        let _ = host.credit(payout);
+                    }
+                    self.say(host, Msg::Foreclosed { name });
+                }
+                Settled::Evicted { .. } => self.say(host, Msg::Foreclosed { name }),
             }
             changed = true;
         }

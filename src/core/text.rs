@@ -206,6 +206,15 @@ fn refusal(de: bool, r: &Refusal) -> String {
             "Too run down to find a tenant.".into(),
             "Zu heruntergekommen für einen Mieter.".into(),
         ),
+        Refusal::AlreadyRented => pick(
+            "You rent it already.".into(),
+            "Du mietest sie schon.".into(),
+        ),
+        Refusal::NotRented => pick("You do not rent it.".into(), "Du mietest sie nicht.".into()),
+        Refusal::NoInterior => pick(
+            "Not available: this property cannot be entered.".into(),
+            "Nicht verfügbar: diese Immobilie kann man nicht betreten.".into(),
+        ),
     }
 }
 
@@ -342,6 +351,9 @@ mod tests {
             NothingToDo,
             InArrears,
             TooRunDownForTenant,
+            AlreadyRented,
+            NotRented,
+            NoInterior,
             DownPaymentTooLow { minimum: 1 },
         ] {
             assert!(!refusal(false, &r).is_empty() && !refusal(true, &r).is_empty());
