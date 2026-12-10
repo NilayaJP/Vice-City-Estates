@@ -258,8 +258,9 @@ fn find_data_objects(
             if let Some(bytes) = mem.bytes(at, n) {
                 for (i, w) in bytes.chunks_exact(8).enumerate() {
                     let v = u64::from_le_bytes(w.try_into().unwrap());
+                    // low half: code offset below three flag bits; high half: program id (nonzero)
                     let (code, program) = ((v as u32) & 0x1FFF_FFFF, (v >> 32) as u32);
-                    if program > 0x1000 || !targets.contains(&code) {
+                    if program == 0 || !targets.contains(&code) {
                         continue;
                     }
                     let addr = at + i * 8;
@@ -879,7 +880,7 @@ mod tests {
             region[at + 8..at + 16].copy_from_slice(&me.to_le_bytes());
             region[at + 16..at + 24].copy_from_slice(&func.to_le_bytes());
         };
-        put(0x000, 0xC000, (7 << 32) | 867_724);
+        put(0x000, 0xC000, (0x0E8E_47D1 << 32) | 867_724);
         put(0x080, 0xC000, (7 << 32) | 0x6000_0000 | 867_772);
         put(0x100, 0xD000, (7 << 32) | 867_724);
         put(0x180, 0xE000, 0x1234_5678_9ABC_DEF0);
