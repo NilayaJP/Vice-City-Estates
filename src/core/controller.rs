@@ -70,6 +70,8 @@ pub struct Controller {
     notices: Vec<Msg>,
     /// Forced sales whose payout the game refused; told once, retried every tick.
     payout_pending: Vec<String>,
+    /// The player was told that leaving an interrupted viewing failed.
+    restore_warned: bool,
 }
 
 impl Controller {
@@ -114,6 +116,7 @@ impl Controller {
             rivals,
             notices,
             payout_pending: Vec::new(),
+            restore_warned: false,
         }
     }
 
@@ -326,11 +329,29 @@ impl Controller {
 
     /// After loading: a viewing that was still open (a crash, a reload) ends at the door, also
     /// when the property is no longer in the catalog. Returns true if there was one.
+    ///
+    /// The player is only moved if they are still inside (or the property is gone from the
+    /// catalog, so that cannot be checked); a stale viewing of a player outside is just cleared.
+    /// If the game cannot move the player now, the viewing stays and a later call tries again
+    /// (the player is told once). Returns true when the viewing was resolved.
     pub fn restore_after_load(&mut self, host: &mut dyn Host) -> bool {
-        let Some(v) = self.state.viewing.take() else {
+        let Some(v) = self.state.viewing.clone() else {
             return false;
         };
-        let _ = host.leave_interior(v.door);
+        let inside = match self.catalog.get(&v.id).map(|p| p.interior.clone()) {
+            Some(Some(interior)) => host.player_in_interior(&interior),
+            Some(None) => false,
+            None => true,
+        };
+        if inside && !host.leave_interior(v.door) {
+            if !self.restore_warned {
+                self.restore_warned = true;
+                self.refuse(host, Refusal::DoorFailed);
+            }
+            return false;
+        }
+        self.restore_warned = false;
+        self.state.viewing = None;
         self.save_state();
         true
     }
@@ -1398,6 +1419,43 @@ pub mod tests {
         });
         assert!(c.restore_after_load(&mut h));
         assert_eq!(h.position, [4.0, 5.0, 6.0]);
+        assert!(c.state.viewing.is_none());
+    }
+
+    #[test]
+    fn a_stale_viewing_with_the_player_outside_is_just_cleared() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.state.viewing = Some(Viewing {
+            id: "villa_07".into(),
+            door: [1.0, 2.0, 3.0],
+        });
+        let at = h.position;
+        assert!(c.restore_after_load(&mut h));
+        assert_eq!(h.position, at, "not moved: the player is not inside");
+        assert!(c.state.viewing.is_none());
+    }
+
+    #[test]
+    fn a_refused_way_out_after_load_keeps_the_viewing_and_retries() {
+        let (mut c, mut h) = (controller(None), FakeHost::new());
+        c.state.viewing = Some(Viewing {
+            id: "villa_07".into(),
+            door: [1.0, 2.0, 3.0],
+        });
+        h.interior = Some("sample_villa_room".into());
+        h.refuse_enter = true;
+        assert!(!c.restore_after_load(&mut h));
+        assert!(!c.restore_after_load(&mut h));
+        assert!(c.state.viewing.is_some(), "kept for a later try");
+        let said = h
+            .notes
+            .iter()
+            .filter(|n| n.contains("not possible"))
+            .count();
+        assert_eq!(said, 1, "said once: {:?}", h.notes);
+        h.refuse_enter = false;
+        assert!(c.restore_after_load(&mut h));
+        assert_eq!(h.position, [1.0, 2.0, 3.0]);
         assert!(c.state.viewing.is_none());
     }
 
