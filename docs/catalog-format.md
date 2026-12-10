@@ -1,0 +1,100 @@
+# The property catalog file
+
+The catalog lists the properties the mod offers. It is a plain text file, `estates-properties.txt`, next to the DLL. Your own catalog describes real places in your game and stays on your PC; it never goes into this repository. Everything below is made up.
+
+## Checking a file
+
+```text
+cargo run --example catalog_check -- path\to\estates-properties.txt
+```
+
+It prints every problem with its line number and exits with code 1, or prints `ok N properties, M offered` and exits with 0. The mod itself loads a file with problems too: it skips the broken blocks and keeps the rest.
+
+## Format
+
+One block per property, from `property ID` to `end`. One key per line, then its value. `#` starts a comment. Keys are not case sensitive; the id is lower-cased and may contain letters, digits and `_`.
+
+| Key | Value | Needed | Meaning |
+|---|---|---|---|
+| `property` | id | yes | starts the block |
+| `name` | text | no (the id) | shown in the menu |
+| `type` | `apartment`, `beach_house`, `villa`, `penthouse`, `houseboat`, `fixer` | yes | |
+| `district` | word | yes | the market moves prices per district |
+| `price` | whole dollars above 0 | yes | base price |
+| `condition` | 0 to 1000 | no (800) | per mille |
+| `garage`, `storage` | whole number, 0 or more | no (0) | slots |
+| `features` | words | no | for example `pool alarm_basic` |
+| `entrance` | x y z | yes | where the player stands to use the menu for this house |
+| `interior` | name key | for offering | the game interior behind the door |
+| `zone` | `outdoor`/`garage` x y z radius capacity | no, several allowed | parking: a sphere; radius above 0, capacity 1 or more |
+| `usable` | `yes`, `no`, `unclear` | no (`unclear`) | what a supervised visit found |
+| `access` | `door`, `teleport` | no (`door`) | `door`: the player walks in through a real door and the mod finds the interior by its bounds. `teleport`: no usable door; the game side moves the player in and back out to the door spot |
+| `door` | x y z | for `teleport` | a safe outdoor spot in front of the house; eviction puts the player here (else at the entrance) |
+| `bounds` | min x y z, max x y z | no | the box the interior fills, so the mod can tell which house the player is in |
+| `note` | text | no | your own remark; the mod ignores it |
+| `end` | | yes | ends the block |
+
+All numbers must be finite (`nan` and `inf` are errors). A bad line drops the whole block.
+
+## When a property is offered
+
+Only when all of these hold:
+
+1. `usable yes`,
+2. it has an `interior`,
+3. `access door`, or `access teleport` with a `door` spot.
+
+Everything else shows "Not available" in the menu with the reason: not checked yet, not usable, no interior, or no spot outside. Files written before `usable` existed still load; their houses read "not checked yet" until you add `usable yes`.
+
+## What the checker reports
+
+- every line the mod would skip (unknown key, bad number, missing price, type or district, a block without `end`, an id listed twice),
+- `access teleport` without a `door` spot,
+- `usable yes` without an `interior`,
+- parking zones of two different properties that overlap (a car would count for both; zones of one property may overlap),
+- interior `bounds` of two properties that overlap (boxes that only touch are fine).
+
+## Sample
+
+```text
+# A made-up sample with every key.
+property harbour_loft_01
+name Harbour Loft
+type apartment
+district harbour
+price 420000
+condition 850
+garage 2
+storage 20
+features alarm_basic
+entrance 100.0 200.0 5.0
+interior 0a1b2c3d          # the interior's name key
+zone outdoor 105.0 210.0 5.0 8.0 2
+zone garage 95.0 205.0 5.0 4.0 1
+usable yes
+access door
+bounds 90.0 190.0 4.0 110.0 215.0 14.0
+note visited once, kitchen is dark
+end
+
+property cliff_house_02
+name Cliff House
+type villa
+district cliffs
+price 3600000
+entrance -500.0 300.0 40.0
+interior 4e5f6a7b
+usable yes
+access teleport            # no usable door
+door -498.0 305.0 40.0     # safe spot outside
+end
+
+property shack_03
+name Old Shack
+type fixer
+district cliffs
+price 90000
+entrance -700.0 320.0 10.0
+usable unclear             # not visited yet: shows "Not available (not checked yet)"
+end
+```

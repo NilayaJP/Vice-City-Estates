@@ -967,6 +967,20 @@ stray 5
     }
 
     #[test]
+    fn the_sample_in_the_format_document_is_valid() {
+        let doc = include_str!("../../docs/catalog-format.md");
+        let sample = doc.split("## Sample").nth(1).expect("a sample section");
+        let text = sample
+            .split("```text\n")
+            .nth(1)
+            .and_then(|s| s.split("```").next())
+            .expect("a text block");
+        assert_eq!(lines(&validate(text)), Vec::<String>::new());
+        let (c, _) = parse(text);
+        assert_eq!((c.properties.len(), c.offered_count()), (3, 2));
+    }
+
+    #[test]
     fn validate_reports_parse_errors_with_their_lines() {
         let text = format!(
             "{}{}property no_price\ntype villa\ndistrict d\nentrance 0 0 0\nend\n{}stray 1\n",
